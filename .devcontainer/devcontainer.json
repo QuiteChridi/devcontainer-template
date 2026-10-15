@@ -1,14 +1,23 @@
 {
     "name": "ContainerTemplate",
     "image": "mcr.microsoft.com/devcontainers/base:ubuntu",
-    "runArgs": [
-        "--userns=keep-id"
-    ],
+
+    //Deliberately setting a non-root user as default
     "containerUser": "vscode",
     "remoteUser": "vscode",
     "features": {
         "ghcr.io/devcontainers/features/node:1": {},
         "ghcr.io/anthropics/devcontainer-features/claude-code:1.0": {}
+    },
+    "mounts": [
+        // Claude login/history/settings: one named volume shared by all devcontainers. Lives outside the host filesystem.
+        "source=claude-config,target=/home/vscode/.claude,type=volume",
+        // Explicitely bind the .devcontainer readonly so it cannot be edited from inside the container (prevents an agent from loosening permissions)
+        "source=${localWorkspaceFolder}/.devcontainer,target=${containerWorkspaceFolder}/.devcontainer,type=bind,readonly"
+    ],
+    "containerEnv": {
+        // Keep ALL Claude state (incl. the login file) inside the volume above.
+        "CLAUDE_CONFIG_DIR": "/home/vscode/.claude"
     },
     "postCreateCommand":
         "bash .devcontainer/post_create.sh"
