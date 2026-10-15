@@ -40,7 +40,8 @@ gitconfig_has_no_host_settings() {
         grep -qiE '^(credential\.|include\.|includeif\.|core\.sshcommand$|core\.askpass$)'
 }
 
-# Env vars VS Code / DevPod set to forward git or SSH authentication from the host.
+# Env vars that forward git or SSH authentication from the host: the SSH agent,
+# askpass helpers and the IDE's IPC channels.
 no_forwarded_auth_env() {
     local v
     for v in SSH_AUTH_SOCK GIT_ASKPASS SSH_ASKPASS VSCODE_GIT_IPC_HANDLE \
@@ -51,12 +52,24 @@ no_forwarded_auth_env() {
     return 0
 }
 
-# Forwarding sockets stay usable even with the env vars unset. Only checks they
-# exist by name; never connects to them.
+# Forwarding sockets stay usable even with the env vars unset: forwarded SSH
+# agents (auth-agent*) and IDE IPC sockets for SSH, git and the container
+# connection. Only checks they exist by name; never connects to them.
 no_forwarded_auth_sockets() {
     [ -z "$(find /tmp -maxdepth 2 -type s \( -path '/tmp/auth-agent*' \
         -o -name 'vscode-ssh-auth-*' -o -name 'vscode-git-*' \
         -o -name 'vscode-remote-containers-ipc-*' \) 2>/dev/null)" ]
+}
+
+# Container root must not be host root. A rootful engine gives the identity map
+# "0 0 4294967295"; a user namespace maps uid 0 to some other host uid or range.
+in_user_namespace() {
+    ! awk '$1 == 0 && $2 == 0 && $3 == 4294967295 { found = 1 } END { exit !found }' /proc/self/uid_map
+}
+
+# A broken uid mapping shows up as a workspace that vscode doesn't own.
+workspace_owned_and_writable() {
+    [ "$(stat -c %U "$workspace")" = vscode ] && [ "$(id -un)" = vscode ] && [ -w "$workspace" ]
 }
 
 # Tries to create a file and removes it again if that worked.
@@ -68,13 +81,17 @@ devcontainer_is_read_only() {
     return 1
 }
 
+# Sandbox runs in a user namespace, mapped to the host user
+check "in a user namespace (container root is not host root)" in_user_namespace
+check "workspace is owned by and writable for vscode" workspace_owned_and_writable
+
 # Host files are not visible
 check "no host ~/.ssh"                 test ! -e "$HOME/.ssh"
 check "~/.gitconfig has no credential/include settings" gitconfig_has_no_host_settings
 check "only workspace, .devcontainer and ~/.claude are mounted from host" only_expected_host_mounts
 
 # Credentials are not forwarded
-check "no forwarded auth env vars (SSH agent, askpass, VS Code IPC)" no_forwarded_auth_env
+check "no forwarded auth env vars (SSH agent, askpass, IDE IPC)" no_forwarded_auth_env
 check "no forwarded auth sockets in /tmp" no_forwarded_auth_sockets
 check "no git credential helper"       bash -c '[ -z "$(git config --get-all credential.helper)" ]'
 

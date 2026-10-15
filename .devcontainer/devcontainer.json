@@ -2,6 +2,10 @@
     "name": "ContainerTemplate",
     "image": "mcr.microsoft.com/devcontainers/base:ubuntu",
 
+    // No "runArgs": the devcontainers CLI already passes --userns=keep-id to
+    // Podman, which maps the host uid to vscode. Adding it again makes Podman
+    // refuse to start (microsoft/vscode-remote-release#10954).
+
     //Deliberately setting a non-root user as default
     "containerUser": "vscode",
     "remoteUser": "vscode",
