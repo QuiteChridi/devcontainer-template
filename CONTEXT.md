@@ -1,0 +1,33 @@
+# Agent sandbox devcontainer
+
+A devcontainer template that confines a coding agent to the one repo it runs in, so it can't see the rest of the host.
+
+## Language
+
+**Host**:
+The developer's machine that runs rootless Podman and owns the real filesystem and credentials.
+_Avoid_: local, outside
+
+**Sandbox**:
+The container the agent runs in, together with the guarantees about what it can see and change.
+_Avoid_: devcontainer (that's the config format), workspace, VM
+
+**Template config**:
+The spec-compliant devcontainer definition in `.devcontainer/`. It works with any launcher and says nothing specific to one.
+_Avoid_: devcontainer setup
+
+**Launcher**:
+The host-side tool that turns the template config into a running sandbox and opens a shell in it. The template recommends exactly one launcher but doesn't depend on it.
+_Avoid_: provider, runner, IDE
+
+**Locked**:
+The template config's permanent state: the sandbox can read it but never modify it. There is no unlocked state; the template config is only changed from the host.
+_Avoid_: read-only mode, protected, unlocked
+
+**Config draft**:
+A copy of the template config inside the workspace, where the sandbox may propose changes. It has no effect until a human reviews it on the host and merges it into the template config.
+_Avoid_: staging, working copy, src config
+
+**Sandbox check**:
+The in-sandbox verification that the sandbox's guarantees hold. It is the launcher-agnostic way to tell whether anything leaked.
+_Avoid_: test, health check
