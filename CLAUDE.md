@@ -4,14 +4,16 @@ This file provides guidance to Claude Code (claude.ai/code) when working with co
 
 ## What this repo is
 
-A devcontainer template that sandboxes Claude Code so it can only see the repo it runs in, not the rest of the host. It targets **rootless Podman**, launched with the **devcontainers CLI**. There is no application code, build, or test suite; the "product" is the template config in `.devcontainer/`, including its host-side `justfile`. See `README.md` for the full rationale and known gaps, and `CONTEXT.md` for the terms used here (host, sandbox, template config, launcher, config draft, sandbox check).
+A devcontainer template that sandboxes Claude Code so it can only see the repo it runs in, not the rest of the host. It targets **rootless Podman**, launched with the **devcontainers CLI**. There is no application code, build, or test suite; the "product" is the template config in `.devcontainer/`, plus the host-side sandbox command `bin/sandbox` and the development `justfile` at the repo root. See `README.md` for the full rationale and known gaps, and `CONTEXT.md` for the terms used here (host, sandbox, template config, launcher, sandbox command, config draft, sandbox check).
 
 ## Where commands run (important)
 
 Commands split between host and sandbox, and running one in the wrong place either fails or tests nothing:
 
-- **Inside the sandbox:** `bash .devcontainer/check-sandbox.sh` is the sandbox check. It verifies a user namespace (container root isn't host root), a workspace owned by and writable for `vscode`, no host `~/.ssh`/`~/.gitconfig` settings, only the expected host mounts, no forwarded SSH agent/askpass/IDE IPC, no git credential helper, a read-only `.devcontainer`, and `CLAUDE_CONFIG_DIR` set and writable. It exits non-zero if any check fails. Run it after every rebuild.
-- **On the host only:** the recipes in `.devcontainer/justfile`, run through the alias `sandbox` (`just --justfile "$(git rev-parse --show-toplevel)/.devcontainer/justfile"`): `up`, `shell`, `rebuild`, `draft`, `merge-draft`. They always pass `--docker-path podman` to the CLI. The `_host` recipe refuses to run inside a container (`/run/.containerenv` or `/.dockerenv`), and `_cli` refuses if `devcontainer` isn't installed. There is deliberately no root `justfile`; don't add one or a symlink to it.
+- **Inside the sandbox:** `bash .devcontainer/check-sandbox.sh` is the sandbox check. It verifies a user namespace (container root isn't host root), a workspace owned by and writable for `vscode`, no host `~/.ssh`/`~/.gitconfig` settings, only the expected host mounts, no forwarded SSH agent/askpass/IDE IPC, no git credential helper, a read-only `.devcontainer`, and `CLAUDE_CONFIG_DIR` set and writable. It exits non-zero if any check fails. The sandbox command runs it automatically whenever it creates a container, and the developer can rerun it from the host with `sandbox verify`.
+- **On the host only:**
+  - The sandbox command `sandbox` (source `bin/sandbox`, installed by `just install` as a **copy** in `~/.local/bin`; never make it a symlink). `sandbox` starts the sandbox and opens zsh, `sandbox rebuild` recreates it and opens zsh, `sandbox verify` starts it and runs the sandbox check. Whenever it creates a container, it runs the sandbox check before opening the shell. It always passes `--docker-path podman`, and refuses to run inside a container or without the `devcontainer` CLI. It is not part of the template config.
+  - The development tasks in the root `justfile`: `install`, `draft`, `merge-draft`. Its `_host` recipe refuses to run inside a container (`/run/.containerenv` or `/.dockerenv`). It exists only in this repo; repos that copy `.devcontainer/` don't get it.
 
 ## How the isolation fits together
 
@@ -24,8 +26,8 @@ Commands split between host and sandbox, and running one in the wrong place eith
 
 You can't write `.devcontainer/` from the sandbox, by design. Don't try to work around the read-only mount. Propose changes through the config draft:
 
-1. The developer runs `sandbox draft` on the host, which copies `.devcontainer/` to `.devcontainer-draft/` (gitignored).
-2. You edit `.devcontainer-draft/`. If it doesn't exist, ask the developer to run `sandbox draft`; don't create it yourself.
-3. The developer reviews and applies it with `sandbox merge-draft`, then `sandbox rebuild`.
+1. The developer runs `just draft` on the host, which copies `.devcontainer/` to `.devcontainer-draft/` (gitignored).
+2. You edit `.devcontainer-draft/`. If it doesn't exist, ask the developer to run `just draft`; don't create it yourself.
+3. The developer reviews and applies it with `just merge-draft`, then `sandbox rebuild`.
 
-The merge refuses drafts containing `initializeCommand`, `\u` escapes, or symlinks, so don't use them. When you add a sandbox guarantee, add a matching `check` line to `check-sandbox.sh`.
+The merge refuses drafts containing `initializeCommand`, `\u` escapes, or symlinks, so don't use them. Changes to `bin/sandbox` reach the host only after the developer reviews them with `just install`. The root `justfile` runs on the host as soon as the developer calls `just`, so flag any change you make to it. When you add a sandbox guarantee, add a matching `check` line to `check-sandbox.sh`.

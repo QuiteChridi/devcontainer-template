@@ -1,47 +1,58 @@
-# Run on the HOST, through an alias (see README):
-#   alias sandbox='just --justfile "$(git rev-parse --show-toplevel)/.devcontainer/justfile"'
-# This file lives in the template config, so the sandbox can't rewrite code that
-# runs on the host. Recipes find the workspace from this file's location.
+# Development tasks for this template repo. Run on the HOST.
+# This file is writable from the sandbox; read changes to it before running it.
+# It is not part of the template config, so repos that copy .devcontainer/ don't get it.
 
-workspace := parent_directory(justfile_directory())
-config := justfile_directory()
+workspace := justfile_directory()
+config := workspace / ".devcontainer"
 draft := workspace / ".devcontainer-draft"
+launcher := workspace / "bin" / "sandbox"
+installed := env("HOME") / ".local" / "bin" / "sandbox"
 
-# Always Podman, so a Docker engine on the host is never picked by accident.
-dc_flags := "--docker-path podman --workspace-folder '" + workspace + "'"
-devcontainer := "devcontainer " + dc_flags
-
-
-# Create or start the sandbox
-up: _host _cli
-    {{devcontainer}} up
-
-# Open a zsh shell in the running sandbox (doesn't start it)
-shell: _host _cli
-    devcontainer exec {{dc_flags}} zsh 
-
-# Remove the sandbox's container and create it again from the template config
-rebuild: _host _cli
-    {{devcontainer}} up --remove-existing-container
+# Copy the sandbox command to ~/.local/bin after showing what changes
+install: _host
+    #!/usr/bin/env bash
+    set -euo pipefail
+    # Snapshot first, so the sandbox can't change the script between review and install.
+    staged="$(mktemp)"
+    trap 'rm -f "$staged"' EXIT
+    cp '{{launcher}}' "$staged"
+    if [ -e '{{installed}}' ] && diff -q '{{installed}}' "$staged" >/dev/null; then
+        echo "{{installed}} is up to date."
+        exit 0
+    fi
+    diff -uN '{{installed}}' "$staged" || true
+    echo
+    echo "This script runs on this host, in every repo you start a sandbox for."
+    read -r -p "Install it to {{installed}}? [y/N] " answer
+    if [ "$answer" != y ]; then
+        echo "Not installed; nothing changed."
+        exit 0
+    fi
+    # A copy, never a symlink: the source is writable from the sandbox.
+    install -D -m 0755 "$staged" '{{installed}}'
+    echo "Installed {{installed}}."
+    case ":$PATH:" in
+        *":$(dirname '{{installed}}'):"*) ;;
+        *) echo "Note: $(dirname '{{installed}}') isn't on your PATH." ;;
+    esac
 
 # Copy the template config into the config draft, where the sandbox may edit it
-draft: _host _cli
+draft: _host
     #!/usr/bin/env bash
     set -euo pipefail
     if [ -e '{{draft}}' ]; then
         echo "A config draft already exists at {{draft}}; merge or delete it first." >&2
         exit 1
     fi
-    # No --preserve=context: the draft takes the workspace's label, so the sandbox can write it.
     cp -R --preserve=mode,timestamps '{{config}}' '{{draft}}'
     echo "Config draft created at {{draft}}"
 
 # Review the config draft and, on confirmation, make it the template config
-merge-draft: _host _cli
+merge-draft: _host
     #!/usr/bin/env bash
     set -euo pipefail
     if [ ! -d '{{draft}}' ]; then
-        echo "No config draft at {{draft}}; create one with 'draft'." >&2
+        echo "No config draft at {{draft}}; create one with 'just draft'." >&2
         exit 1
     fi
     # Snapshot the draft outside the workspace and check, show and merge only the
@@ -55,16 +66,14 @@ merge-draft: _host _cli
         echo "Refusing to merge: the config draft may only contain regular files and directories." >&2
         exit 1
     fi
-    # The one devcontainer.json hook the launcher runs on the host. The name is
-    # split so this file, which is part of every draft, doesn't match itself.
-    host_hook='initialize''Command'
-    if grep -rlF "$host_hook" "$staged" >&2; then
-        echo "Refusing to merge: the files above contain $host_hook, which runs on the host." >&2
+    # The one devcontainer.json hook the launcher runs on the host.
+    if grep -rlF initializeCommand "$staged" >&2; then
+        echo "Refusing to merge: the files above contain initializeCommand, which runs on the host." >&2
         exit 1
     fi
     # JSON can spell a key with \u escapes, which the check above wouldn't see.
     if grep -rlE '\\u[0-9a-fA-F]{4}' "$staged" >&2; then
-        echo "Refusing to merge: the files above contain \\u escapes, which could hide $host_hook." >&2
+        echo "Refusing to merge: the files above contain \\u escapes, which could hide initializeCommand." >&2
         exit 1
     fi
     if diff -r '{{config}}' "$staged" >/dev/null; then
@@ -73,7 +82,6 @@ merge-draft: _host _cli
     fi
     diff -ruN '{{config}}' "$staged" || true
     echo
-    echo "Changes to justfile run on this host. Review them like any other host code."
     read -r -p "Replace the template config with the config draft? [y/N] " answer
     if [ "$answer" != y ]; then
         echo "Not merged; nothing changed."
@@ -84,12 +92,8 @@ merge-draft: _host _cli
     find '{{config}}' -mindepth 1 -delete
     cp -R --preserve=mode,timestamps "$staged/." '{{config}}/'
     rm -rf '{{draft}}'
-    echo "Merged. Run 'rebuild' for the sandbox to pick up the change."
+    echo "Merged. Run 'sandbox rebuild' for the sandbox to pick up the change."
 
 [private]
 _host:
     @if [ -f /run/.containerenv ] || [ -f /.dockerenv ]; then echo "Run this on the host, not inside the container." >&2; exit 1; fi
-
-[private]
-_cli:
-    @command -v devcontainer >/dev/null || { echo "The devcontainers CLI isn't installed. Install it with: npm install -g @devcontainers/cli" >&2; exit 1; }

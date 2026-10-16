@@ -8,43 +8,53 @@ The recommended launcher is the [devcontainers CLI](https://github.com/devcontai
 
     npm install -g @devcontainers/cli
 
-The host recipes live in `.devcontainer/justfile`, inside the locked template
-config, so the sandbox can't rewrite code that runs on your host. There is
-deliberately no `justfile` at the repo root. Add an alias to your host shell:
+Then install the sandbox command from this repo (needs
+[`just`](https://github.com/casey/just)):
 
-    alias sandbox='just --justfile "$(git rev-parse --show-toplevel)/.devcontainer/justfile"'
+    just install    # shows the diff, then copies bin/sandbox to ~/.local/bin
 
-It works from anywhere inside the repo. The terms used here (host, sandbox,
-template config, launcher, config draft, sandbox check) are defined in
-`CONTEXT.md`.
+It's a copy, not a symlink: `bin/sandbox` is writable from this repo's sandbox,
+and the installed copy runs on your host for every repo. Rerun `just install`
+to update it; it shows the diff first. The terms used here (host, sandbox,
+template config, launcher, sandbox command, config draft, sandbox check) are
+defined in `CONTEXT.md`.
+
+To use the template in another repo, copy `.devcontainer/` into it. Nothing
+else is needed there; change that copy by hand on the host.
 
 ## Daily use (host)
-    sandbox up        # create or start the sandbox (always with Podman)
-    sandbox shell     # zsh in the running sandbox; doesn't start it
-    sandbox rebuild   # recreate the container, e.g. after a config change
+    sandbox           # create or start the sandbox, then open zsh in it
+    sandbox rebuild   # recreate the container, then open zsh in it
+    sandbox verify    # run the sandbox check in the sandbox
 
-Inside the sandbox, run `bash .devcontainer/check-sandbox.sh` after every
-rebuild, then start `claude`. Commit inside the sandbox, push from the host.
+Both work from anywhere inside a repo that has the template config.
+
+Whenever `sandbox` or `sandbox rebuild` creates a container, it runs the
+sandbox check (`bash .devcontainer/check-sandbox.sh`) before opening the shell.
+If the check fails, it says so and waits for Enter; don't start `claude` until
+it passes. `sandbox verify` runs the check again at any time. Commit inside the sandbox, push from the host.
 One repo per sandbox.
 
-The recipes always pass `--docker-path podman`. A plain `devcontainer up` uses
-whatever `docker` is on the host, which may be a rootful engine where root in
-the sandbox is root on the host. The sandbox check fails in that case.
+The sandbox command always passes `--docker-path podman`. A plain
+`devcontainer up` uses whatever `docker` is on the host, which may be a rootful
+engine where root in the sandbox is root on the host. The sandbox check fails
+in that case. To use another engine, call the devcontainers CLI yourself and
+rely on the sandbox check.
 
-## Changing the template config
-`.devcontainer/` is read-only inside the sandbox. To change it, work through a
-config draft:
+## Changing the template config (this repo)
+`.devcontainer/` is read-only inside the sandbox. In this repo, change it
+through a config draft, using the development tasks in the root `justfile`
+(which the sandbox can edit, so read changes to it before running it):
 
-1. `sandbox draft` (host) copies `.devcontainer/` to `.devcontainer-draft/`
+1. `just draft` (host) copies `.devcontainer/` to `.devcontainer-draft/`
    (gitignored). It refuses if a draft already exists.
 2. The agent edits `.devcontainer-draft/` inside the sandbox.
-3. `sandbox merge-draft` (host) shows the full diff and asks for `y`. On `y` it
+3. `just merge-draft` (host) shows the full diff and asks for `y`. On `y` it
    replaces `.devcontainer/` with the draft, deletions included, and deletes the
    draft. Then run `sandbox rebuild`.
 
 The merge refuses a draft that contains `initializeCommand` (the launcher would
-run it on the host), `\u` escapes that could spell it, or symlinks. Changes to
-`justfile` are allowed, but they run on your host, so read them carefully.
+run it on the host), `\u` escapes that could spell it, or symlinks.
 
 ## What gives the isolation
 - The launcher runs Podman with `--userns=keep-id`, so `vscode` in the sandbox is
@@ -76,4 +86,4 @@ forwarding. The sandbox check tells you if something leaked.
   `post_create.sh`, i.e. a Dockerfile).
 - Bypass-permissions mode is not preconfigured; opt in per session with
   `claude --dangerously-skip-permissions`.
-- Publish as a devcontainer template
+- Publish as a devcontainer template/

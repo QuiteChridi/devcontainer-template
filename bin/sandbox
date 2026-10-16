@@ -1,0 +1,69 @@
+#!/usr/bin/env bash
+# Sandbox command: start the sandbox of the git repo you're in and open a shell.
+# Install it on the HOST with `just install` from the template repo. That copies
+# it to ~/.local/bin; it's never symlinked, so the sandbox can't change the
+# installed copy.
+#
+#   sandbox           create or start the sandbox, then open zsh in it
+#   sandbox rebuild   remove the container, create it again, then open zsh in it
+#   sandbox verify    create or start the sandbox, then run the sandbox check in it
+# Whenever a container is created, the sandbox check runs before the shell opens.
+set -euo pipefail
+
+die() { echo "sandbox: $*" >&2; exit 1; }
+
+if [ -f /run/.containerenv ] || [ -f /.dockerenv ]; then
+    die "run this on the host, not inside a container."
+fi
+command -v devcontainer >/dev/null \
+    || die "the devcontainers CLI isn't installed. Install it with: npm install -g @devcontainers/cli"
+
+workspace="$(git rev-parse --show-toplevel 2>/dev/null)" || die "not inside a git repo."
+[ -f "$workspace/.devcontainer/devcontainer.json" ] || die "no .devcontainer/devcontainer.json in $workspace."
+
+# Always Podman, so a Docker engine on the host is never picked by accident.
+flags=(--docker-path podman --workspace-folder "$workspace")
+
+# The devcontainers CLI labels its containers with the workspace folder.
+has_container() {
+    [ -n "$(podman ps -aq --filter "label=devcontainer.local_folder=$workspace")" ]
+}
+
+verify() {
+    devcontainer exec "${flags[@]}" bash .devcontainer/check-sandbox.sh
+}
+
+# Run the sandbox check on a new container. A failure is reported, but the shell
+# still opens so you can look into it; don't start claude until the check passes.
+verify_new() {
+    if ! verify; then
+        echo >&2
+        echo "sandbox: THE SANDBOX CHECK FAILED. Don't start claude until it passes." >&2
+        read -r -p "Press Enter to open a shell anyway, Ctrl-C to stop. " _
+    fi
+}
+
+case "${1:-}" in
+    "")
+        created=no
+        has_container || created=yes
+        devcontainer up "${flags[@]}"
+        [ "$created" = no ] || verify_new
+        exec devcontainer exec "${flags[@]}" zsh
+        ;;
+    rebuild)
+        devcontainer up "${flags[@]}" --remove-existing-container
+        verify_new
+        exec devcontainer exec "${flags[@]}" zsh
+        ;;
+    verify)
+        devcontainer up "${flags[@]}"
+        verify
+        ;;
+    -h|--help|help)
+        sed -n '2,10s/^# \{0,1\}//p' "$0"
+        ;;
+    *)
+        die "unknown command '$1'. Usage: sandbox [rebuild|verify]"
+        ;;
+esac

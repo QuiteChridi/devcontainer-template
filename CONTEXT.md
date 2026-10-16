@@ -20,6 +20,10 @@ _Avoid_: devcontainer setup
 The host-side tool that turns the template config into a running sandbox and opens a shell in it. The template recommends exactly one launcher but doesn't depend on it.
 _Avoid_: provider, runner, IDE
 
+**Sandbox command**:
+The host-installed `sandbox` script that drives the launcher with this template's safe defaults (always Podman) for whatever repo you're in. It isn't part of the template config; its source is `bin/sandbox` in the template repo, installed as a copy.
+_Avoid_: launcher, alias, wrapper
+
 **Locked**:
 The template config's permanent state: the sandbox can read it but never modify it. There is no unlocked state; the template config is only changed from the host.
 _Avoid_: read-only mode, protected, unlocked
