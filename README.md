@@ -32,14 +32,52 @@ Both work from anywhere inside a repo that has the template config.
 Whenever `sandbox` or `sandbox rebuild` creates a container, it runs the
 sandbox check (`bash .devcontainer/check-sandbox.sh`) before opening the shell.
 If the check fails, it says so and waits for Enter; don't start `claude` until
-it passes. `sandbox verify` runs the check again at any time. Commit inside the sandbox, push from the host.
-One repo per sandbox.
+it passes. `sandbox verify` runs the check again at any time. Commit inside the sandbox, push from the host
+(see "Git and trackers"). One repo per sandbox.
 
 The sandbox command always passes `--docker-path podman`. A plain
 `devcontainer up` uses whatever `docker` is on the host, which may be a rootful
 engine where root in the sandbox is root on the host. The sandbox check fails
 in that case. To use another engine, call the devcontainers CLI yourself and
 rely on the sandbox check.
+
+## Git and trackers
+**Commits.** The sandbox command reads `user.name` and `user.email` from git on
+the host, in the repo you're in (so repo-local and `includeIf` identities count),
+and passes them into the shell as `GIT_AUTHOR_*`/`GIT_COMMITTER_*`. Nothing else
+from your gitconfig gets in. If either is unset it warns, and commits fail. Commits
+aren't signed: a signing key in the sandbox would let the agent sign as you. If
+a repo needs signed commits, re-sign them on the host before pushing:
+`git rebase --exec 'git commit --amend --no-edit -S' origin/main`.
+
+**Trackers.** Tickets (for example for the mattpocock skills, set up per repo
+with `/setup-matt-pocock-skills`) can live in GitHub Issues, GitLab Issues or
+markdown files in the repo. `gh` and `glab` are installed; their logins live in
+the named volumes `gh-config` and `glab-config`, shared by all your sandboxes,
+so you log in once, inside any sandbox:
+
+    gh auth login --with-token < token.txt     # GitHub
+    glab auth login --stdin < token.txt        # GitLab (add --hostname for self-hosted)
+
+Markdown tickets need no login.
+
+**Pushing** is up to you: the sandbox checks that no credential comes from the
+host, not what your token may do. The recommended default is a token that can
+edit tickets but can't push, so you review and push from the host:
+
+- GitHub: a *fine-grained* personal access token (Settings → Developer settings
+  → Fine-grained tokens) for all or selected repos, with *Issues: read and write*
+  and nothing else (*Metadata: read* is added automatically). Don't use
+  `gh auth login`'s browser flow or a classic token: both can push.
+- GitLab: a *group* access token (group → Settings → Access tokens), or a
+  *project* access token for projects outside a group, with role *Reporter* and
+  scope `api`. Reporters can manage issues but can't push. A *personal* access
+  token with `api` can push through the API to every project you're a
+  Developer on.
+
+To push from inside after all, use a token that may push and run
+`gh auth setup-git`; the sandbox check accepts credential helpers that are
+exactly `gh` or `glab`, and nothing else.
 
 ## Changing the template config (this repo)
 `.devcontainer/` is read-only inside the sandbox. In this repo, change it
@@ -66,6 +104,10 @@ run it on the host), `\u` escapes that could spell it, or symlinks.
   `${devcontainerId}` in the volume name for per-project isolation. The volume
   is per engine: moving from Docker to Podman starts with an empty one, so
   you log in to Claude again.
+- `~/.config/gh` and `~/.config/glab-cli` are named volumes `gh-config` and
+  `glab-config`, also shared by all your devcontainers. Only these two, not all
+  of `~/.config`: git reads `~/.config/git/config`, so a shared `~/.config`
+  would let one sandbox change git's behaviour in all others.
 - `.devcontainer/` is bind-mounted read-only, so Claude can't loosen its own
   container config. This mount is the only protection, so the sandbox check
   verifies it.

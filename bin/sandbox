@@ -24,6 +24,18 @@ workspace="$(git rev-parse --show-toplevel 2>/dev/null)" || die "not inside a gi
 # Always Podman, so a Docker engine on the host is never picked by accident.
 flags=(--docker-path podman --workspace-folder "$workspace")
 
+# Commits in the sandbox are made as you: pass only the identity git uses in this
+# repo (repo-local and includeIf settings count), never the rest of your config.
+shell_flags=()
+name="$(git -C "$workspace" config user.name || true)"
+email="$(git -C "$workspace" config user.email || true)"
+if [ -n "$name" ] && [ -n "$email" ]; then
+    shell_flags=(--remote-env "GIT_AUTHOR_NAME=$name" --remote-env "GIT_COMMITTER_NAME=$name"
+                 --remote-env "GIT_AUTHOR_EMAIL=$email" --remote-env "GIT_COMMITTER_EMAIL=$email")
+else
+    echo "sandbox: git user.name or user.email isn't set on the host; commits in the sandbox will fail." >&2
+fi
+
 # The devcontainers CLI labels its containers with the workspace folder.
 has_container() {
     [ -n "$(podman ps -aq --filter "label=devcontainer.local_folder=$workspace")" ]
@@ -49,12 +61,12 @@ case "${1:-}" in
         has_container || created=yes
         devcontainer up "${flags[@]}"
         [ "$created" = no ] || verify_new
-        exec devcontainer exec "${flags[@]}" zsh
+        exec devcontainer exec "${flags[@]}" "${shell_flags[@]}" zsh
         ;;
     rebuild)
         devcontainer up "${flags[@]}" --remove-existing-container
         verify_new
-        exec devcontainer exec "${flags[@]}" zsh
+        exec devcontainer exec "${flags[@]}" "${shell_flags[@]}" zsh
         ;;
     verify)
         devcontainer up "${flags[@]}"

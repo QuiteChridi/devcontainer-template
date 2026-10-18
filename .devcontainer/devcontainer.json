@@ -16,6 +16,9 @@
     "mounts": [
         // Claude login/history/settings: one named volume shared by all devcontainers. Lives outside the host filesystem.
         "source=claude-config,target=/home/vscode/.claude,type=volume",
+        // Tracker CLI logins (gh, glab): named volumes shared by all devcontainers, so one login is enough
+        "source=gh-config,target=/home/vscode/.config/gh,type=volume",
+        "source=glab-config,target=/home/vscode/.config/glab-cli,type=volume",
         // Explicitely bind the .devcontainer readonly so it cannot be edited from inside the container (prevents an agent from loosening permissions)
         "source=${localWorkspaceFolder}/.devcontainer,target=${containerWorkspaceFolder}/.devcontainer,type=bind,readonly"
     ],

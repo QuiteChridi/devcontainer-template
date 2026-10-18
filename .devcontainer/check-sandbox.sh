@@ -15,9 +15,10 @@ workspace="$(dirname "$devcontainer_dir")"
 # the deliberate mounts. Pseudo filesystems, the container's own overlay root and
 # Podman/crun runtime tmpfs files (resolv.conf, hosts, ...) are not host data.
 unexpected_host_mounts() {
-    awk -v ws="$workspace" -v dc="$devcontainer_dir" -v cl="$HOME/.claude" '
+    awk -v ws="$workspace" -v dc="$devcontainer_dir" -v cl="$HOME/.claude" \
+        -v gh="$HOME/.config/gh" -v gl="$HOME/.config/glab-cli" '
         { for (i = 7; $i != "-"; i++); fstype = $(i + 1); root = $4; mnt = $5 }
-        mnt == ws || mnt == dc || mnt == cl { next }
+        mnt == ws || mnt == dc || mnt == cl || mnt == gh || mnt == gl { next }
         fstype ~ /^(proc|sysfs|cgroup2?|devpts|mqueue|devtmpfs|securityfs|debugfs|tracefs|bpf|pstore|hugetlbfs|fusectl|configfs)$/ { next }
         fstype == "overlay" && mnt == "/" { next }
         fstype == "tmpfs" && (root == "/" || root ~ /^\/(containers\/overlay-containers|crun)\//) { next }
@@ -26,27 +27,47 @@ unexpected_host_mounts() {
 }
 only_expected_host_mounts() { [ -z "$(unexpected_host_mounts)" ]; }
 
-# ~/.claude must come from a named volume, not a bind mount of a host directory.
-claude_dir_is_volume() {
-    awk -v cl="$HOME/.claude" '$5 == cl && $4 ~ /\/volumes\/[^\/]+\/_data$/ { found = 1 } END { exit !found }' \
+# The deliberate non-workspace mounts must come from named volumes, not bind
+# mounts of host directories.
+is_named_volume() { # is_named_volume <mount point>
+    awk -v mnt="$1" '$5 == mnt && $4 ~ /\/volumes\/[^\/]+\/_data$/ { found = 1 } END { exit !found }' \
         /proc/self/mountinfo
 }
 
-# A ~/.gitconfig you create in the container is fine; settings that hand out
-# host credentials or pull in host files are not.
+# A ~/.gitconfig you create in the container is fine; settings that pull in host
+# files or authentication are not. Credential helpers are checked separately.
 gitconfig_has_no_host_settings() {
     [ ! -e "$HOME/.gitconfig" ] && return 0
     ! git config --global --name-only --list |
-        grep -qiE '^(credential\.|include\.|includeif\.|core\.sshcommand$|core\.askpass$)'
+        grep -qiE '^(include\.|includeif\.|core\.sshcommand$|core\.askpass$)'
+}
+
+# Every credential helper in any git config scope, URL-scoped ones included, must
+# be empty (resets the list) or exactly the container's gh or glab, which only
+# hand out the token from their own login volume. Anything else, such as an IDE's
+# forwarding helper, could reach host credentials.
+credential_helpers_are_tracker_clis() {
+    local entry value allowed=("") cli path
+    for cli in gh glab; do
+        allowed+=("!$cli auth git-credential")
+        path="$(command -v "$cli")" && allowed+=("!$path auth git-credential")
+    done
+    while IFS= read -r -d '' entry; do
+        [[ $entry == *$'\n'* ]] || return 1 # helper key without a value
+        value="${entry#*$'\n'}"
+        printf '%s\0' "${allowed[@]}" | grep -qxzF -- "$value" || return 1
+    done < <(git -C "$workspace" config -z --get-regexp '^credential\..*helper$')
 }
 
 # Env vars that forward git or SSH authentication from the host: the SSH agent,
-# askpass helpers and the IDE's IPC channels.
+# askpass helpers, the IDE's IPC channels and tracker tokens. Tracker logins live
+# in their volumes, so a token in the environment came from the launcher.
 no_forwarded_auth_env() {
     local v
     for v in SSH_AUTH_SOCK GIT_ASKPASS SSH_ASKPASS VSCODE_GIT_IPC_HANDLE \
              VSCODE_GIT_ASKPASS_NODE VSCODE_GIT_ASKPASS_MAIN \
-             REMOTE_CONTAINERS_IPC REMOTE_CONTAINERS_SOCKETS; do
+             REMOTE_CONTAINERS_IPC REMOTE_CONTAINERS_SOCKETS \
+             GH_TOKEN GITHUB_TOKEN GITLAB_TOKEN GL_TOKEN; do
         [ -n "${!v:-}" ] && return 1
     done
     return 0
@@ -87,21 +108,25 @@ check "workspace is owned by and writable for vscode" workspace_owned_and_writab
 
 # Host files are not visible
 check "no host ~/.ssh"                 test ! -e "$HOME/.ssh"
-check "~/.gitconfig has no credential/include settings" gitconfig_has_no_host_settings
-check "only workspace, .devcontainer and ~/.claude are mounted from host" only_expected_host_mounts
+check "~/.gitconfig has no include/ssh/askpass settings" gitconfig_has_no_host_settings
+check "only workspace, .devcontainer, ~/.claude and tracker logins are mounted" only_expected_host_mounts
 
 # Credentials are not forwarded
-check "no forwarded auth env vars (SSH agent, askpass, IDE IPC)" no_forwarded_auth_env
+check "no forwarded auth env vars (SSH agent, askpass, IDE IPC, tokens)" no_forwarded_auth_env
 check "no forwarded auth sockets in /tmp" no_forwarded_auth_sockets
-check "no git credential helper"       bash -c '[ -z "$(git config --get-all credential.helper)" ]'
+check "git credential helpers are only gh/glab" credential_helpers_are_tracker_clis
 
 # Container config is protected
 check ".devcontainer is read-only"     devcontainer_is_read_only
 
 # Claude state is in the volume
-check "~/.claude is a named volume"    claude_dir_is_volume
+check "~/.claude is a named volume"    is_named_volume "$HOME/.claude"
 check "CLAUDE_CONFIG_DIR is set"       test "${CLAUDE_CONFIG_DIR:-}" = "$HOME/.claude"
 check "~/.claude is writable"          test -w "$HOME/.claude"
+
+# Tracker logins are in their volumes
+check "~/.config/gh is a named volume" is_named_volume "$HOME/.config/gh"
+check "~/.config/glab-cli is a named volume" is_named_volume "$HOME/.config/glab-cli"
 
 # Name what tripped the mount check, so a FAIL is actionable.
 unexpected="$(unexpected_host_mounts)"

@@ -32,6 +32,10 @@ _Avoid_: read-only mode, protected, unlocked
 A copy of the template config inside the workspace, where the sandbox may propose changes. It has no effect until a human reviews it on the host and merges it into the template config.
 _Avoid_: staging, working copy, src config
 
+**Tracker**:
+Where a repo's tickets live: GitHub Issues, GitLab Issues, or markdown files in the repo itself. Each repo picks one. The agent reads and edits tickets there with whatever rights the sandbox owner's token grants.
+_Avoid_: issue system, backlog
+
 **Sandbox check**:
 The in-sandbox verification that the sandbox's guarantees hold. It is the launcher-agnostic way to tell whether anything leaked.
 _Avoid_: test, health check
