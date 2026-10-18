@@ -69,7 +69,8 @@ edit tickets but can't push, so you review and push from the host:
 
 - GitHub: a *fine-grained* personal access token (Settings → Developer settings
   → Fine-grained tokens) for all or selected repos, with *Issues: read and write*
-  and nothing else (*Metadata: read* is added automatically). Don't use
+  and *Contents: read-only* (`gh issue` commands look up the default branch;
+  read-only can't push), nothing else (*Metadata: read* is added automatically). Don't use
   `gh auth login`'s browser flow or a classic token: both can push.
 - GitLab: a *group* access token (group → Settings → Access tokens), or a
   *project* access token for projects outside a group, with role *Reporter* and
