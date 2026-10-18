@@ -34,12 +34,13 @@ is_named_volume() { # is_named_volume <mount point>
         /proc/self/mountinfo
 }
 
-# A ~/.gitconfig you create in the container is fine; settings that pull in host
-# files or authentication are not. Credential helpers are checked separately.
+# Git config you create in the container is fine; settings that pull in host
+# files or authentication are not, in any scope (system, global, repo, or env
+# vars like GIT_CONFIG_PARAMETERS). Credential helpers are checked separately.
 gitconfig_has_no_host_settings() {
-    [ ! -e "$HOME/.gitconfig" ] && return 0
-    ! git config --global --name-only --list |
-        grep -qiE '^(include\.|includeif\.|core\.sshcommand$|core\.askpass$)'
+    local keys
+    keys="$(git -C "$workspace" config --name-only --list)" || return 1
+    ! grep -qiE '^(include\.|includeif\.|core\.sshcommand$|core\.askpass$)' <<<"$keys"
 }
 
 # Every credential helper in any git config scope, URL-scoped ones included, must
@@ -47,16 +48,25 @@ gitconfig_has_no_host_settings() {
 # hand out the token from their own login volume. Anything else, such as an IDE's
 # forwarding helper, could reach host credentials.
 credential_helpers_are_tracker_clis() {
-    local entry value allowed=("") cli path
+    local entries entry value allowed=("") cli path a ok
     for cli in gh glab; do
         allowed+=("!$cli auth git-credential")
         path="$(command -v "$cli")" && allowed+=("!$path auth git-credential")
     done
-    while IFS= read -r -d '' entry; do
+    # NUL-separated entries, then git's exit status as the last element. Exit 1
+    # means no helper is set; anything else (e.g. a config git can't parse) means
+    # the helpers couldn't be read, which must not pass.
+    mapfile -d '' entries < <(git -C "$workspace" config -z --get-regexp '^credential\..*helper$'; printf 'rc=%s' $?)
+    case "${entries[-1]}" in rc=0) ;; rc=1) return 0 ;; *) return 1 ;; esac
+    unset 'entries[-1]'
+    for entry in "${entries[@]}"; do
         [[ $entry == *$'\n'* ]] || return 1 # helper key without a value
         value="${entry#*$'\n'}"
-        printf '%s\0' "${allowed[@]}" | grep -qxzF -- "$value" || return 1
-    done < <(git -C "$workspace" config -z --get-regexp '^credential\..*helper$')
+        # Whole-string comparison: a value may span several lines, and git runs all of them.
+        ok=no
+        for a in "${allowed[@]}"; do [[ $value == "$a" ]] && ok=yes; done
+        [ "$ok" = yes ] || return 1
+    done
 }
 
 # Env vars that forward git or SSH authentication from the host: the SSH agent,
@@ -67,7 +77,8 @@ no_forwarded_auth_env() {
     for v in SSH_AUTH_SOCK GIT_ASKPASS SSH_ASKPASS VSCODE_GIT_IPC_HANDLE \
              VSCODE_GIT_ASKPASS_NODE VSCODE_GIT_ASKPASS_MAIN \
              REMOTE_CONTAINERS_IPC REMOTE_CONTAINERS_SOCKETS \
-             GH_TOKEN GITHUB_TOKEN GITLAB_TOKEN GL_TOKEN; do
+             GH_TOKEN GITHUB_TOKEN GH_ENTERPRISE_TOKEN GITHUB_ENTERPRISE_TOKEN \
+             GITLAB_TOKEN GL_TOKEN GITLAB_ACCESS_TOKEN OAUTH_TOKEN; do
         [ -n "${!v:-}" ] && return 1
     done
     return 0
@@ -108,7 +119,7 @@ check "workspace is owned by and writable for vscode" workspace_owned_and_writab
 
 # Host files are not visible
 check "no host ~/.ssh"                 test ! -e "$HOME/.ssh"
-check "~/.gitconfig has no include/ssh/askpass settings" gitconfig_has_no_host_settings
+check "git config has no include/ssh/askpass settings" gitconfig_has_no_host_settings
 check "only workspace, .devcontainer, ~/.claude and tracker logins are mounted" only_expected_host_mounts
 
 # Credentials are not forwarded

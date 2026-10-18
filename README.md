@@ -44,8 +44,10 @@ rely on the sandbox check.
 ## Git and trackers
 **Commits.** The sandbox command reads `user.name` and `user.email` from git on
 the host, in the repo you're in (so repo-local and `includeIf` identities count),
-and passes them into the shell as `GIT_AUTHOR_*`/`GIT_COMMITTER_*`. Nothing else
-from your gitconfig gets in. If either is unset it warns, and commits fail. Commits
+and passes them as `GIT_AUTHOR_*`/`GIT_COMMITTER_*` into the zsh it opens (and
+whatever runs in it, such as `claude`). Nothing else from your gitconfig gets in.
+If either is unset it warns, and commits fail. Other ways into the container
+(VS Code, `podman exec`, a plain `devcontainer exec`) don't get the identity. Commits
 aren't signed: a signing key in the sandbox would let the agent sign as you. If
 a repo needs signed commits, re-sign them on the host before pushing:
 `git rebase --exec 'git commit --amend --no-edit -S' origin/main`.
@@ -122,6 +124,9 @@ forwarding. The sandbox check tells you if something leaked.
 - `.git` hooks and config (`core.hooksPath`, `core.fsmonitor`,
   `core.sshCommand`, `includeIf`, ...) are writable by the sandbox and run on
   the host when you push or run git there.
+- The `gh-config` and `glab-config` volumes are shared and writable, so one
+  sandbox can change `gh`/`glab` config (aliases, hosts) that the others use,
+  like `claude-config` already allows for Claude settings and hooks.
 - Network firewall (allowlist) — Claude can still send repo content out.
 - `post_create.sh` cleanup of forwarded credentials plus a fail-loud check.
 - `--cap-drop=ALL --security-opt=no-new-privileges` (needs `sudo` removed from
