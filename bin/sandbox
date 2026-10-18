@@ -7,6 +7,7 @@
 #   sandbox           create or start the sandbox, then open zsh in it
 #   sandbox rebuild   remove the container, create it again, then open zsh in it
 #   sandbox verify    create or start the sandbox, then run the sandbox check in it
+#   sandbox update    merge the template config from GitHub main into this repo
 # Whenever a container is created, the sandbox check runs before the shell opens.
 set -euo pipefail
 
@@ -19,7 +20,13 @@ command -v devcontainer >/dev/null \
     || die "the devcontainers CLI isn't installed. Install it with: npm install -g @devcontainers/cli"
 
 workspace="$(git rev-parse --show-toplevel 2>/dev/null)" || die "not inside a git repo."
-[ -f "$workspace/.devcontainer/devcontainer.json" ] || die "no .devcontainer/devcontainer.json in $workspace."
+config="$workspace/.devcontainer"
+marker="$config/.template-version"
+template_url="git@github.com:QuiteChridi/devcontainer-template.git"
+
+require_config() {
+    [ -f "$config/devcontainer.json" ] || die "no .devcontainer/devcontainer.json in $workspace."
+}
 
 # Always Podman, so a Docker engine on the host is never picked by accident.
 flags=(--docker-path podman --workspace-folder "$workspace")
@@ -61,8 +68,169 @@ verify_new() {
     fi
 }
 
+# Merge the template config from the tip of the template repo's main into this
+# repo's .devcontainer/. The marker records the template commit last applied,
+# which is the base of a three-way merge per file. Without a usable marker the
+# only offer is a full replace. Nothing is written before you confirm the diff.
+# The merge-draft checks (symlinks, initializeCommand, \u escapes) don't run
+# here yet; review the diff.
+update() {
+    local remote
+    for remote in $(git -C "$workspace" remote); do
+        case "$(git -C "$workspace" remote get-url "$remote")" in
+            *QuiteChridi/devcontainer-template|*QuiteChridi/devcontainer-template.git)
+                die "this is the template repo; change its template config with 'just draft' and 'just merge-draft'." ;;
+        esac
+    done
+    # A clean start makes the update one reviewable diff that git can undo.
+    if [ -n "$(git -C "$workspace" status --porcelain --untracked-files=all -- .devcontainer)" ]; then
+        git -C "$workspace" status --short --untracked-files=all -- .devcontainer >&2
+        die "commit or discard the changes to .devcontainer/ first."
+    fi
+
+    tmp="$(mktemp -d)"
+    trap 'rm -rf "$tmp"' EXIT
+    echo "Fetching $template_url ..."
+    git clone --quiet --filter=blob:none --no-checkout "$template_url" "$tmp/repo"
+    local head base=""
+    head="$(git -C "$tmp/repo" rev-parse HEAD)"
+    [ -f "$marker" ] && base="$(sed -n 's/^commit=//p' "$marker")"
+    if [ "$base" = "$head" ]; then
+        echo "The template config is up to date (template commit $head)."
+        exit 0
+    fi
+
+    # The "name" in devcontainer.json belongs to this repo, not the template:
+    # put this repo's into every template version, so no merge ever changes it.
+    # A new repo gets its folder name.
+    local name_line=""
+    [ -f "$config/devcontainer.json" ] && name_line="$(grep -m1 -E "$name_re" "$config/devcontainer.json" || true)"
+    export_config "$head" theirs
+    if [ -d "$config" ]; then
+        [ -z "$name_line" ] || set_name "$tmp/theirs" "$name_line" ""
+    else
+        set_name "$tmp/theirs" "" "$(basename "$workspace")"
+    fi
+    local conflicts=()
+    if [ ! -d "$config" ]; then
+        echo "No .devcontainer/ yet; installing the template config."
+        cp -R --preserve=mode "$tmp/theirs" "$tmp/result"
+    elif [ -n "$base" ] && git -C "$tmp/repo" cat-file -e "$base^{commit}" 2>/dev/null; then
+        echo "Merging template commit $base -> $head with your changes."
+        export_config "$base" base
+        [ -z "$name_line" ] || set_name "$tmp/base" "$name_line" ""
+        cp -R --preserve=mode "$config" "$tmp/result"
+        local path
+        while IFS= read -r path; do
+            merge_path "$path" || conflicts+=("$path")
+        done < <( (cd "$tmp/base" && find . -type f; cd "$tmp/theirs" && find . -type f) | sort -u)
+    else
+        if [ -n "$base" ]; then
+            echo "sandbox: base commit $base not found in the template repo; offering a full replace." >&2
+        else
+            echo "sandbox: .devcontainer/ has no $(basename "$marker"); offering a full replace." >&2
+        fi
+        cp -R --preserve=mode "$tmp/theirs" "$tmp/result"
+    fi
+    printf 'url=%s\ncommit=%s\n' "$template_url" "$head" > "$tmp/result/$(basename "$marker")"
+
+    mkdir -p "$tmp/empty"
+    local current="$config"
+    [ -d "$current" ] || current="$tmp/empty"
+    diff -ruN "$current" "$tmp/result" || true
+    echo
+    echo "Template commit: $head"
+    read -r -p "Write this to $config? [y/N] " answer
+    if [ "$answer" != y ]; then
+        echo "Not updated; nothing changed."
+        exit 0
+    fi
+    # Replace the contents, not the directory: a running sandbox's read-only
+    # mount is bound to this one.
+    mkdir -p "$config"
+    find "$config" -mindepth 1 -delete
+    cp -R --preserve=mode "$tmp/result/." "$config/"
+    if [ ${#conflicts[@]} -gt 0 ]; then
+        echo >&2
+        echo "sandbox: conflicts in these files; resolve them, then commit:" >&2
+        printf '  .devcontainer/%s\n' "${conflicts[@]#./}" >&2
+        echo "To undo the update: git checkout .devcontainer && git clean -fd .devcontainer" >&2
+        exit 1
+    fi
+    echo "Updated. Commit .devcontainer/, then run 'sandbox rebuild' for the sandbox to pick up the change."
+}
+
+# Extract the template config at a commit into $tmp/<name>.
+export_config() {
+    mkdir -p "$tmp/$2.tree"
+    git -C "$tmp/repo" archive "$1" .devcontainer | tar -x -C "$tmp/$2.tree"
+    mv "$tmp/$2.tree/.devcontainer" "$tmp/$2"
+}
+
+# The top-level "name" line of devcontainer.json: the first line that sets a "name".
+name_re='^[[:space:]]*"name"[[:space:]]*:'
+
+# Replace the "name" line of <dir>/devcontainer.json with <line>, or, when
+# <line> is empty, only its value with <value>.
+set_name() {
+    local f="$1/devcontainer.json"
+    [ -f "$f" ] || return 0
+    # Through the environment, so awk doesn't interpret backslashes in them.
+    NAME_LINE="$2" NAME_VALUE="$3" awk -v re="$name_re" '
+        !done && $0 ~ re {
+            done = 1
+            if (ENVIRON["NAME_LINE"] != "") { print ENVIRON["NAME_LINE"]; next }
+            if (match($0, /"name"[[:space:]]*:[[:space:]]*"[^"]*"/)) {
+                print substr($0, 1, RSTART - 1) "\"name\": \"" ENVIRON["NAME_VALUE"] "\"" substr($0, RSTART + RLENGTH)
+                next
+            }
+        }
+        { print }' "$f" > "$f.new"
+    cat "$f.new" > "$f"
+    rm "$f.new"
+}
+
+is_exec() { if [ -x "$1" ]; then echo yes; else echo no; fi; }
+
+# Merge one file into $tmp/result from base (last applied template) and theirs
+# (new template). Returns non-zero on a conflict, which leaves the local file or
+# one with conflict markers in place.
+merge_path() {
+    local b="$tmp/base/$1" t="$tmp/theirs/$1" l="$tmp/result/$1"
+    local label_b="template ${base:0:7}" label_t="template ${head:0:7}"
+    if [ ! -f "$t" ]; then
+        # Deleted in the template: follow unless you changed it.
+        [ -f "$l" ] || return 0
+        cmp -s "$b" "$l" && { rm "$l"; return 0; }
+        echo "sandbox: $1 was deleted in the template but you changed it; kept." >&2
+        return 1
+    fi
+    if [ ! -f "$l" ]; then
+        # Missing locally: take a new file, keep your deletion of an unchanged one.
+        if [ ! -f "$b" ]; then
+            mkdir -p "$(dirname "$l")"; cp -p "$t" "$l"; return 0
+        fi
+        cmp -s "$b" "$t" && return 0
+        echo "sandbox: you deleted $1 but the template changed it; restored the template's version." >&2
+        mkdir -p "$(dirname "$l")"; cp -p "$t" "$l"
+        return 1
+    fi
+    # Take the template's executable bit when it changed there.
+    if [ -f "$b" ] && [ "$(is_exec "$b")" != "$(is_exec "$t")" ]; then
+        if [ -x "$t" ]; then chmod +x "$l"; else chmod -x "$l"; fi
+    fi
+    cmp -s "$l" "$t" && return 0
+    local from="$b" rc=0
+    [ -f "$b" ] || from=/dev/null
+    git merge-file -L local -L "$label_b" -L "$label_t" "$l" "$from" "$t" || rc=$?
+    [ "$rc" -eq 0 ] && return 0
+    [ "$rc" -gt 0 ] && [ "$rc" -lt 128 ] || die "git merge-file failed on $1."
+    return 1
+}
+
 case "${1:-}" in
     "")
+        require_config
         created=no
         has_container || created=yes
         devcontainer up "${flags[@]}"
@@ -70,18 +238,23 @@ case "${1:-}" in
         open_shell
         ;;
     rebuild)
+        require_config
         devcontainer up "${flags[@]}" --remove-existing-container
         verify_new
         open_shell
         ;;
     verify)
+        require_config
         devcontainer up "${flags[@]}"
         verify
         ;;
+    update)
+        update
+        ;;
     -h|--help|help)
-        sed -n '2,10s/^# \{0,1\}//p' "$0"
+        sed -n '2,11s/^# \{0,1\}//p' "$0"
         ;;
     *)
-        die "unknown command '$1'. Usage: sandbox [rebuild|verify]"
+        die "unknown command '$1'. Usage: sandbox [rebuild|verify|update]"
         ;;
 esac

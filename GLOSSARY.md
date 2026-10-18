@@ -32,6 +32,10 @@ _Avoid_: read-only mode, protected, unlocked
 A copy of the template config inside the workspace, where the sandbox may propose changes. It has no effect until a human reviews it on the host and merges it into the template config.
 _Avoid_: staging, working copy, src config
 
+**Template version**:
+The template commit a repo's copy of the template config was last updated to, recorded by `sandbox update` in `.devcontainer/.template-version`. It is the base of the next update's three-way merge.
+_Avoid_: lock file, pin
+
 **Tracker**:
 Where a repo's tickets live: GitHub Issues, GitLab Issues, or markdown files in the repo itself. Each repo picks one. The agent reads and edits tickets there with whatever rights the sandbox owner's token grants.
 _Avoid_: issue system, backlog

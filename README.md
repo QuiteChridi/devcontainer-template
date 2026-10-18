@@ -19,15 +19,30 @@ to update it; it shows the diff first. The terms used here (host, sandbox,
 template config, launcher, sandbox command, config draft, sandbox check) are
 defined in `GLOSSARY.md`.
 
-To use the template in another repo, copy `.devcontainer/` into it. Nothing
-else is needed there; change that copy by hand on the host.
+To use the template in another repo, run `sandbox update` there. Nothing else
+is needed in that repo; change its copy by hand on the host.
+
+`sandbox update` clones this repo's `main` from GitHub with your host git and
+merges its `.devcontainer/` into the repo you're in. It records the template
+commit it applied in `.devcontainer/.template-version` (the template version)
+and uses that as the base of a three-way merge the next time, so your local
+changes survive. It never changes the `"name"` in `devcontainer.json`; a new
+repo gets its folder name. Without a template version (a repo that copied the template by
+hand) or when that commit is gone from the template repo, it offers a full
+replace instead, which deletes local-only files. It refuses to run while
+`.devcontainer/` has uncommitted changes, shows the full diff and asks before
+writing anything. Conflicts are left as conflict markers; fix them and commit,
+or undo the update with `git checkout .devcontainer && git clean -fd .devcontainer`.
+It doesn't yet run the `merge-draft` checks on what it pulls (see issue #2), so
+read the diff: whatever is on `main` ends up running on your host.
 
 ## Daily use (host)
     sandbox           # create or start the sandbox, then open zsh in it
     sandbox rebuild   # recreate the container, then open zsh in it
     sandbox verify    # run the sandbox check in the sandbox
+    sandbox update    # merge the template config from GitHub main into this repo
 
-Both work from anywhere inside a repo that has the template config.
+They work from anywhere inside a repo that has the template config.
 
 Whenever `sandbox` or `sandbox rebuild` creates a container, it runs the
 sandbox check (`bash .devcontainer/check-sandbox.sh`) before opening the shell.
