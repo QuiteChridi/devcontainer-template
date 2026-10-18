@@ -17,7 +17,7 @@ It's a copy, not a symlink: `bin/sandbox` is writable from this repo's sandbox,
 and the installed copy runs on your host for every repo. Rerun `just install`
 to update it; it shows the diff first. The terms used here (host, sandbox,
 template config, launcher, sandbox command, config draft, sandbox check) are
-defined in `CONTEXT.md`.
+defined in `GLOSSARY.md`.
 
 To use the template in another repo, copy `.devcontainer/` into it. Nothing
 else is needed there; change that copy by hand on the host.

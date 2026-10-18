@@ -4,7 +4,7 @@ This file provides guidance to Claude Code (claude.ai/code) when working with co
 
 ## What this repo is
 
-A devcontainer template that sandboxes Claude Code so it can only see the repo it runs in, not the rest of the host. It targets **rootless Podman**, launched with the **devcontainers CLI**. There is no application code, build, or test suite; the "product" is the template config in `.devcontainer/`, plus the host-side sandbox command `bin/sandbox` and the development `justfile` at the repo root. See `README.md` for the full rationale and known gaps, and `CONTEXT.md` for the terms used here (host, sandbox, template config, launcher, sandbox command, config draft, sandbox check).
+A devcontainer template that sandboxes Claude Code so it can only see the repo it runs in, not the rest of the host. It targets **rootless Podman**, launched with the **devcontainers CLI**. There is no application code, build, or test suite; the "product" is the template config in `.devcontainer/`, plus the host-side sandbox command `bin/sandbox` and the development `justfile` at the repo root. See `README.md` for the full rationale and known gaps, and `GLOSSARY.md` for the terms used here (host, sandbox, template config, launcher, sandbox command, config draft, sandbox check).
 
 ## Where commands run (important)
 
@@ -31,3 +31,17 @@ You can't write `.devcontainer/` from the sandbox, by design. Don't try to work 
 3. The developer reviews and applies it with `just merge-draft`, then `sandbox rebuild`.
 
 The merge refuses drafts containing `initializeCommand`, `\u` escapes, or symlinks, so don't use them. Changes to `bin/sandbox` reach the host only after the developer reviews them with `just install`. The root `justfile` runs on the host as soon as the developer calls `just`, so flag any change you make to it. When you add a sandbox guarantee, add a matching `check` line to `check-sandbox.sh`.
+
+## Agent skills
+
+### Issue tracker
+
+Issues live in GitHub Issues for QuiteChridi/devcontainer-template, via `gh`. See `docs/agents/issue-tracker.md`.
+
+### Triage labels
+
+Default vocabulary: `needs-triage`, `needs-info`, `ready-for-agent`, `ready-for-human`, `wontfix`. See `docs/agents/triage-labels.md`.
+
+### Domain docs
+
+Single-context: `GLOSSARY.md` and `docs/adr/` at the repo root. See `docs/agents/domain.md`.

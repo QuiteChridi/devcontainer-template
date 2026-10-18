@@ -89,7 +89,7 @@ The README, CLAUDE.md and the sandbox check still describe VS Code, DevPod or th
 - **Docs:**
   - **README:** the devcontainers CLI and its install command, the host alias, the host workflow, the draft-and-merge workflow, and an "other launchers" paragraph (VS Code credential forwarding, with the sandbox check as the safety net). It warns that the volume isn't shared between engines and adds `.git` hooks/config to "Not done". The SELinux layer description is removed.
   - **CLAUDE.md:** matches, and tells agents to propose template config changes through the config draft.
-  - Both use the glossary in CONTEXT.md.
+  - Both use the glossary in GLOSSARY.md.
 - **Where edits happen:** everything under the template config (the moved `justfile`, the template config comment, the sandbox check changes) has to be made on the host, the first time by hand, since the draft-and-merge workflow doesn't exist yet. The README, CLAUDE.md and `.gitignore` can be edited from inside the sandbox. The old root `justfile` is deleted from the host.
 
 ## Testing Decisions
@@ -123,5 +123,5 @@ The README, CLAUDE.md and the sandbox check still describe VS Code, DevPod or th
 ## Further Notes
 
 - **This session as an example:** the session in which this spec was written was started with plain `devcontainer up` under rootful Docker (`/.dockerenv` present, identity uid map). It's the real-world example of test case 2. SELinux on that host is enforcing for both Podman and Docker (the sandbox ran as `container_t`), so the removed SELinux layer did work there. It was removed because it was redundant with the read-only mount and its unlock state was misleading.
-- **Glossary:** the terms (Host, Sandbox, Template config, Launcher, Locked, Config draft, Sandbox check) are defined in CONTEXT.md.
+- **Glossary:** the terms (Host, Sandbox, Template config, Launcher, Locked, Config draft, Sandbox check) are defined in GLOSSARY.md.
 - **No ADR:** switching launchers is cheap to reverse, and the surprising choices (no `runArgs`, the `justfile` inside the template config) are explained next to the code.
