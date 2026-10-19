@@ -1,3 +1,4 @@
 # Config draft: proposed template config changes, merged from the host (see README)
 .devcontainer-draft/
 docs/devcontainer-changes.md
+docs/upstream-evaluation.md
