@@ -8,6 +8,8 @@
 #   sandbox rebuild   remove the container, create it again, then open zsh in it
 #   sandbox verify    create or start the sandbox, then run the sandbox check in it
 #   sandbox update    merge the template config from GitHub main into this repo
+#   sandbox claude [args]  create or start the sandbox, run the sandbox check,
+#                     then run claude in it (refuses if the check fails)
 # Whenever a container is created, the sandbox check runs before the shell opens.
 set -euo pipefail
 
@@ -41,11 +43,13 @@ verify() {
     devcontainer exec "${flags[@]}" bash .devcontainer/check-sandbox.sh
 }
 
-# Open zsh in the sandbox. Commits there are made as you: pass only the identity
-# git uses in this repo (repo-local and includeIf settings count), never the rest
-# of your config. Other ways into the container don't get it.
+# Run a command (default zsh) in the sandbox. Commits there are made as you:
+# pass only the identity git uses in this repo (repo-local and includeIf
+# settings count), never the rest of your config. Other ways into the container
+# don't get it.
 open_shell() {
     local name email shell_flags=()
+    [ $# -gt 0 ] || set -- zsh
     name="$(git -C "$workspace" config user.name || true)"
     email="$(git -C "$workspace" config user.email || true)"
     if [ -n "$name" ] && [ -n "$email" ]; then
@@ -55,7 +59,7 @@ open_shell() {
         echo "sandbox: git user.name or user.email isn't set on the host; commits in the sandbox will fail." >&2
     fi
     # The ${a[@]+...} form keeps an empty array from tripping set -u in bash < 4.4.
-    exec devcontainer exec "${flags[@]}" ${shell_flags[@]+"${shell_flags[@]}"} zsh
+    exec devcontainer exec "${flags[@]}" ${shell_flags[@]+"${shell_flags[@]}"} "$@"
 }
 
 # Run the sandbox check on a new container. A failure is reported, but the shell
@@ -251,10 +255,19 @@ case "${1:-}" in
     update)
         update
         ;;
+    claude)
+        # Check every time, not only on a new container: this is the path that
+        # starts claude, so it never does so in a sandbox that fails the check.
+        require_config
+        devcontainer up "${flags[@]}" >/dev/null
+        out="$(verify 2>&1)" || { printf '%s\n' "$out" >&2; die "the sandbox check failed; not starting claude."; }
+        shift
+        open_shell claude "$@"
+        ;;
     -h|--help|help)
-        sed -n '2,11s/^# \{0,1\}//p' "$0"
+        sed -n '2,13s/^# \{0,1\}//p' "$0"
         ;;
     *)
-        die "unknown command '$1'. Usage: sandbox [rebuild|verify|update]"
+        die "unknown command '$1'. Usage: sandbox [rebuild|verify|update|claude [args]]"
         ;;
 esac

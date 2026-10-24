@@ -41,8 +41,19 @@ read the diff: whatever is on `main` ends up running on your host.
     sandbox rebuild   # recreate the container, then open zsh in it
     sandbox verify    # run the sandbox check in the sandbox
     sandbox update    # merge the template config from GitHub main into this repo
+    sandbox claude    # start the sandbox, run the sandbox check, then claude in it
 
 They work from anywhere inside a repo that has the template config.
+
+`sandbox claude` passes its arguments on to `claude` and runs the sandbox
+check every time, refusing to start `claude` if it fails. So that typing
+`claude` on the host never starts it there by accident, add this to your host's
+`~/.zshrc` or `~/.bashrc`:
+
+    claude() { sandbox claude "$@"; }
+
+`command claude` still reaches the host's `claude` if you need it. The function
+only lives in your host shell; inside the sandbox `claude` is the real one.
 
 Whenever `sandbox` or `sandbox rebuild` creates a container, it runs the
 sandbox check (`bash .devcontainer/check-sandbox.sh`) before opening the shell.
