@@ -19,7 +19,7 @@ Commands split between host and sandbox, and running one in the wrong place eith
 
 - `devcontainer.json` has no `runArgs`. The devcontainers CLI adds `--userns=keep-id` under Podman, and repeating it makes startup fail. Don't add it back.
 - The only extra mounts are the `claude-config` named volume at `~/.claude` (shared by all devcontainers that use this template, with `CLAUDE_CONFIG_DIR` pointing there), the `gh-config` and `glab-config` named volumes at `~/.config/gh` and `~/.config/glab-cli` (tracker CLI logins, also shared; never widen them to all of `~/.config`, git reads its config from there), and a **read-only** bind mount of `.devcontainer/` over itself. That mount is the only write protection for the template config; there is no SELinux layer any more.
-- `post_create.sh` chowns the root-owned volumes to `vscode` and installs `just`, `gh`, `glab` and `uv`. It uses `sudo`, which is why `--cap-drop=ALL`/`no-new-privileges` hasn't been added yet (see README "Not done").
+- `post_create.sh` chowns the root-owned volumes to `vscode` and installs `just`, `gh`, `gh-axi`, `glab`, `neovim` and `uv`, and adds the `gh-axi` SessionStart hook to the shared `claude-config` volume, so every sandbox needs `gh-axi`. It uses `sudo`, which is why `--cap-drop=ALL`/`no-new-privileges` hasn't been added yet (see README "Not done").
 - The CLI doesn't forward credentials. Other launchers (VS Code) do unless the host's settings turn it off; the sandbox check catches leaks. Commits are made inside the sandbox and pushed from the host by default; whether the tracker token may push is the sandbox owner's choice, not a sandbox guarantee, so the sandbox check doesn't test it.
 
 ## Changing `.devcontainer/`

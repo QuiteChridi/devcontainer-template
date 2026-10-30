@@ -89,6 +89,14 @@ so you log in once, inside any sandbox:
 
 Markdown tickets need no login.
 
+**`gh-axi`** wraps `gh` with shorter output for agents and uses its login.
+`post_create.sh` installs it and runs `gh-axi setup hooks`, which adds a
+SessionStart hook to the Claude settings in the shared `claude-config` volume.
+
+**Breaking change:** that hook reaches every sandbox as soon as one sandbox has
+it, and it fails at session start in a sandbox without `gh-axi`. Run
+`sandbox update` and then `sandbox rebuild` in every repo that uses this template.
+
 **Pushing** is up to you: the sandbox checks that no credential comes from the
 host, not what your token may do. The recommended default is a token that can
 edit tickets but can't push, so you review and push from the host:
