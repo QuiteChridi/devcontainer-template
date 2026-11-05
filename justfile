@@ -5,7 +5,7 @@
 workspace := justfile_directory()
 config := workspace / ".devcontainer"
 draft := workspace / ".devcontainer-draft"
-launcher := workspace / "bin" / "sandbox"
+sandbox_source := workspace / "bin" / "sandbox"
 installed := env("HOME") / ".local" / "bin" / "sandbox"
 
 # Copy the sandbox command to ~/.local/bin after showing what changes
@@ -15,7 +15,7 @@ install: _host
     # Snapshot first, so the sandbox can't change the script between review and install.
     staged="$(mktemp)"
     trap 'rm -f "$staged"' EXIT
-    cp '{{launcher}}' "$staged"
+    cp '{{sandbox_source}}' "$staged"
     if [ -e '{{installed}}' ] && diff -q '{{installed}}' "$staged" >/dev/null; then
         echo "{{installed}} is up to date."
         exit 0
@@ -91,8 +91,8 @@ merge-draft: _host
         echo "{{installed}} isn't installed, and it runs the merge checks; run 'just install' first." >&2
         exit 1
     fi
-    if ! cmp -s '{{installed}}' '{{launcher}}'; then
-        echo "Note: {{installed}} differs from bin/sandbox; the merge checks use the installed copy." >&2
+    if ! cmp -s '{{installed}}' '{{sandbox_source}}'; then
+        echo "Note: {{installed}} differs from bin/sandbox; the merge checks use the installed copy. Run 'just install' to update it." >&2
     fi
     check_staged() {
         '{{installed}}' check-config "$staged" || { echo "Refusing to merge." >&2; exit 1; }

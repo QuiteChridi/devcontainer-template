@@ -40,10 +40,10 @@ check_config() {
 # <dir> that match and fails if there are any. A read error fails too, so an
 # unreadable file can't slip past unchecked.
 refuse_matching() {
-    local dir="$1" status=0
-    (cd "$dir" && grep -rl "$2" -- "$3" .) >&2 || status=$?
+    local dir="$1" mode="$2" pattern="$3" reason="$4" status=0
+    (cd "$dir" && grep -rl "$mode" -- "$pattern" .) >&2 || status=$?
     case "$status" in
-        0) echo "sandbox: the files above $4." >&2; return 1 ;;
+        0) echo "sandbox: the files above $reason." >&2; return 1 ;;
         1) return 0 ;;
         *) echo "sandbox: couldn't read all of $dir." >&2; return 1 ;;
     esac
@@ -310,6 +310,6 @@ case "${1:-}" in
         sed -n '2,14s/^# \{0,1\}//p' "$0"
         ;;
     *)
-        die "unknown command '$1'. Usage: sandbox [rebuild|verify|update|claude [args]]"
+        die "unknown command '$1'. Usage: sandbox [rebuild|verify|update|check-config <dir>|claude [args]]"
         ;;
 esac
