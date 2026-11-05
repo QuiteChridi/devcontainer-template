@@ -24,7 +24,11 @@
     ],
     "containerEnv": {
         // Keep ALL Claude state (incl. the login file) inside the volume above.
-        "CLAUDE_CONFIG_DIR": "/home/vscode/.claude"
+        "CLAUDE_CONFIG_DIR": "/home/vscode/.claude",
+        // lavish-axi: no usage data to its author's server, and no browser in
+        // the sandbox (it prints the link; review it via `sandbox forward 4387`)
+        "LAVISH_AXI_TELEMETRY": "0",
+        "LAVISH_AXI_NO_OPEN": "1"
     },
     "postCreateCommand":
         "bash .devcontainer/post_create.sh"
