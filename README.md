@@ -33,8 +33,9 @@ replace instead, which deletes local-only files. It refuses to run while
 `.devcontainer/` has uncommitted changes, shows the full diff and asks before
 writing anything. Conflicts are left as conflict markers; fix them and commit,
 or undo the update with `git checkout .devcontainer && git clean -fd .devcontainer`.
-It doesn't yet run the `merge-draft` checks on what it pulls (see issue #2), so
-read the diff: whatever is on `main` ends up running on your host.
+Before it shows the diff, it runs the merge checks (see "Changing the template
+config") on the result and refuses if they fail. Still read the diff: whatever
+is on `main` ends up running on your host.
 
 ## Daily use (host)
     sandbox           # create or start the sandbox, then open zsh in it
@@ -138,7 +139,12 @@ the two; no other tool is supported.
 
 The merge refuses a draft that contains `initializeCommand` (the launcher would
 run it on the host), `\u` escapes that could spell it, or symlinks. With Meld it
-checks again after Meld closes.
+checks again after Meld closes. These merge checks live in
+`sandbox check-config <dir>`. `just merge-draft` runs them from the installed
+sandbox command, because the sandbox can change `bin/sandbox`; run
+`just install` after changing them. `sandbox update` runs them on what it pulls,
+and the `Merge checks` GitHub workflow runs them and `tests/check-config.sh` on
+every push and pull request to `main`.
 
 ## What gives the isolation
 - The launcher runs Podman with `--userns=keep-id`, so `vscode` in the sandbox is
@@ -171,7 +177,10 @@ forwarding. The sandbox check tells you if something leaked.
 - The `gh-config` and `glab-config` volumes are shared and writable, so one
   sandbox can change `gh`/`glab` config (aliases, hosts) that the others use,
   like `claude-config` already allows for Claude settings and hooks.
-- Network firewall (allowlist) — Claude can still send repo content out.
+- Network firewall (allowlist) - Claude can still send repo content out.
+- The `Merge checks` workflow isn't a required status check on `main`, and
+  anyone who can push can change it, so it catches mistakes but not a
+  malicious push. `sandbox update` runs the merge checks itself either way.
 - `post_create.sh` cleanup of forwarded credentials plus a fail-loud check.
 - `--cap-drop=ALL --security-opt=no-new-privileges` (needs `sudo` removed from
   `post_create.sh`, i.e. a Dockerfile).

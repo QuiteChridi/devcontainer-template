@@ -43,3 +43,7 @@ _Avoid_: issue system, backlog
 **Sandbox check**:
 The in-sandbox verification that the sandbox's guarantees hold. It is the launcher-agnostic way to tell whether anything leaked.
 _Avoid_: test, health check
+
+**Merge checks**:
+The checks that refuse a template config which could run something on the host or change after review: anything but regular files and directories, `initializeCommand`, `\u` escapes. `sandbox check-config` runs them for `just merge-draft`, `sandbox update` and CI.
+_Avoid_: sandbox check (that runs inside the sandbox), safety checks, draft checks
