@@ -5,7 +5,7 @@
 workspace := justfile_directory()
 config := workspace / ".devcontainer"
 draft := workspace / ".devcontainer-draft"
-launcher := workspace / "bin" / "sandbox"
+sandbox_source := workspace / "bin" / "sandbox"
 installed := env("HOME") / ".local" / "bin" / "sandbox"
 
 # Copy the sandbox command to ~/.local/bin after showing what changes
@@ -15,7 +15,7 @@ install: _host
     # Snapshot first, so the sandbox can't change the script between review and install.
     staged="$(mktemp)"
     trap 'rm -f "$staged"' EXIT
-    cp '{{launcher}}' "$staged"
+    cp '{{sandbox_source}}' "$staged"
     if [ -e '{{installed}}' ] && diff -q '{{installed}}' "$staged" >/dev/null; then
         echo "{{installed}} is up to date."
         exit 0
@@ -85,23 +85,17 @@ merge-draft: _host
     staged="$review/draft"
     mkdir "$staged"
     cp -R --preserve=mode,timestamps '{{draft}}/.' "$staged/"
+    # The merge checks come from the installed sandbox command, not bin/sandbox:
+    # the sandbox can change bin/sandbox, the installed copy only 'just install' changes.
+    if [ ! -x '{{installed}}' ]; then
+        echo "{{installed}} isn't installed, and it runs the merge checks; run 'just install' first." >&2
+        exit 1
+    fi
+    if ! cmp -s '{{installed}}' '{{sandbox_source}}'; then
+        echo "Note: {{installed}} differs from bin/sandbox; the merge checks use the installed copy. Run 'just install' to update it." >&2
+    fi
     check_staged() {
-        # A symlink would let the sandbox change the merged file's content after review.
-        if [ -n "$(find "$staged" ! -type f ! -type d -print -quit)" ]; then
-            (cd "$staged" && find . ! -type f ! -type d) >&2
-            echo "Refusing to merge: the config draft may only contain regular files and directories." >&2
-            exit 1
-        fi
-        # The one devcontainer.json hook the launcher runs on the host.
-        if grep -rlF initializeCommand "$staged" >&2; then
-            echo "Refusing to merge: the files above contain initializeCommand, which runs on the host." >&2
-            exit 1
-        fi
-        # JSON can spell a key with \u escapes, which the check above wouldn't see.
-        if grep -rlE '\\u[0-9a-fA-F]{4}' "$staged" >&2; then
-            echo "Refusing to merge: the files above contain \\u escapes, which could hide initializeCommand." >&2
-            exit 1
-        fi
+        '{{installed}}' check-config "$staged" || { echo "Refusing to merge." >&2; exit 1; }
     }
     check_staged
     if diff -r '{{config}}' "$staged" >/dev/null; then

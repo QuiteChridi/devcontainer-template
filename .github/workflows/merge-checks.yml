@@ -1,0 +1,27 @@
+# Run the merge checks on the template config for everything that reaches main,
+# not only for changes that go through `just merge-draft`. sandbox update copies
+# .devcontainer/ from main into other repos, where it runs on the host.
+# This file can be changed by anyone who can push, so on its own it only catches
+# mistakes; a required status check on main makes it a gate.
+name: Merge checks
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+    branches: [main]
+
+permissions:
+  contents: read
+
+jobs:
+  merge-checks:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Run the merge checks on the template config
+        run: bin/sandbox check-config .devcontainer
+      - name: Test the merge checks
+        run: bash tests/check-config.sh

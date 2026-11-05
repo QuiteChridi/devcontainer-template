@@ -8,12 +8,53 @@
 #   sandbox rebuild   remove the container, create it again, then open zsh in it
 #   sandbox verify    create or start the sandbox, then run the sandbox check in it
 #   sandbox update    merge the template config from GitHub main into this repo
+#   sandbox check-config <dir>  run the merge checks on a template config
 #   sandbox claude [args]  create or start the sandbox, run the sandbox check,
 #                     then run claude in it (refuses if the check fails)
 # Whenever a container is created, the sandbox check runs before the shell opens.
 set -euo pipefail
 
 die() { echo "sandbox: $*" >&2; exit 1; }
+
+# The merge checks: refuse a template config that could run something on the
+# host or change after review. merge-draft, update and CI all run these.
+check_config() {
+    local dir="$1" found rc=0
+    [ -d "$dir" ] || { echo "sandbox: $dir isn't a directory." >&2; return 1; }
+    # A symlink would let the sandbox change a file's content after review.
+    found="$(cd "$dir" && find . ! -type f ! -type d)" \
+        || { echo "sandbox: couldn't read all of $dir." >&2; return 1; }
+    if [ -n "$found" ]; then
+        printf '%s\n' "$found" >&2
+        echo "sandbox: a template config may contain only regular files and directories." >&2
+        rc=1
+    fi
+    # The one devcontainer.json hook the launcher runs on the host.
+    refuse_matching "$dir" -F initializeCommand "contain initializeCommand, which runs on the host" || rc=1
+    # JSON can spell a key with \u escapes, which the check above wouldn't see.
+    refuse_matching "$dir" -E '\\u[0-9a-fA-F]{4}' "contain \\u escapes, which could hide initializeCommand" || rc=1
+    return $rc
+}
+
+# Usage: refuse_matching <dir> <-F|-E> <pattern> <reason>. Lists the files in
+# <dir> that match and fails if there are any. A read error fails too, so an
+# unreadable file can't slip past unchecked.
+refuse_matching() {
+    local dir="$1" mode="$2" pattern="$3" reason="$4" status=0
+    (cd "$dir" && grep -rl "$mode" -- "$pattern" .) >&2 || status=$?
+    case "$status" in
+        0) echo "sandbox: the files above $reason." >&2; return 1 ;;
+        1) return 0 ;;
+        *) echo "sandbox: couldn't read all of $dir." >&2; return 1 ;;
+    esac
+}
+
+# Only reads files, so unlike the other commands it runs anywhere, CI included.
+if [ "${1:-}" = check-config ]; then
+    [ $# -eq 2 ] || die "usage: sandbox check-config <dir>"
+    check_config "$2"
+    exit 0
+fi
 
 if [ -f /run/.containerenv ] || [ -f /.dockerenv ]; then
     die "run this on the host, not inside a container."
@@ -75,9 +116,8 @@ verify_new() {
 # Merge the template config from the tip of the template repo's main into this
 # repo's .devcontainer/. The marker records the template commit last applied,
 # which is the base of a three-way merge per file. Without a usable marker the
-# only offer is a full replace. Nothing is written before you confirm the diff.
-# The merge-draft checks (symlinks, initializeCommand, \u escapes) don't run
-# here yet; review the diff.
+# only offer is a full replace. Nothing is written before the result passes the
+# merge checks and you confirm the diff.
 update() {
     local remote
     for remote in $(git -C "$workspace" remote); do
@@ -137,6 +177,8 @@ update() {
         cp -R --preserve=mode "$tmp/theirs" "$tmp/result"
     fi
     printf 'url=%s\ncommit=%s\n' "$template_url" "$head" > "$tmp/result/$(basename "$marker")"
+    # main is pushed to directly, not only through merge-draft, so check what lands here.
+    check_config "$tmp/result" || die "not updating: the merged template config fails the merge checks (template commit $head)."
 
     mkdir -p "$tmp/empty"
     local current="$config"
@@ -265,9 +307,9 @@ case "${1:-}" in
         open_shell claude "$@"
         ;;
     -h|--help|help)
-        sed -n '2,13s/^# \{0,1\}//p' "$0"
+        sed -n '2,14s/^# \{0,1\}//p' "$0"
         ;;
     *)
-        die "unknown command '$1'. Usage: sandbox [rebuild|verify|update|claude [args]]"
+        die "unknown command '$1'. Usage: sandbox [rebuild|verify|update|check-config <dir>|claude [args]]"
         ;;
 esac
