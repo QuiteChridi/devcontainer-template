@@ -128,13 +128,13 @@ through a config draft, using the development tasks in the root `justfile`
    replaces `.devcontainer/` with the draft, deletions included, and deletes the
    draft. Then run `sandbox rebuild`.
 
-The diff is a coloured `git diff --no-index`, so a pager such as `delta` in your
-global git config applies. Git ignores the repo's `.git/config`, which the
-sandbox can write. To review in Meld instead, run
-`MERGE_DRAFT_DIFFTOOL=meld just merge-draft`; it asks for `y` after you close
-Meld. Edits you make on the draft side are merged on `y` and lost otherwise;
-edits on the template config side are always discarded. No other tool is
-supported.
+If Meld is installed and a display is available, the review opens in Meld and
+asks for `y` after you close it. Edits you make on the draft side are merged on
+`y` and lost otherwise; edits on the template config side are always discarded.
+Otherwise the review is a coloured `git diff --no-index`, so a pager such as
+`delta` in your global git config applies. Git ignores the repo's `.git/config`,
+which the sandbox can write. `MERGE_DRAFT_DIFFTOOL=git` or `=meld` forces one of
+the two; no other tool is supported.
 
 The merge refuses a draft that contains `initializeCommand` (the launcher would
 run it on the host), `\u` escapes that could spell it, or symlinks. With Meld it

@@ -58,7 +58,15 @@ merge-draft: _host
     # Only a fixed list of tools, never the variable itself, so it can't run arbitrary commands.
     difftool="${MERGE_DRAFT_DIFFTOOL:-}"
     case "$difftool" in
-        "") ;;
+        "")
+            # Meld when it can open a window, e.g. not over plain SSH; git diff otherwise.
+            if command -v meld >/dev/null && [ -n "${DISPLAY:-}${WAYLAND_DISPLAY:-}" ]; then
+                difftool=meld
+            else
+                difftool=git
+            fi
+            ;;
+        git) ;;
         meld)
             if ! command -v meld >/dev/null; then
                 echo "MERGE_DRAFT_DIFFTOOL=meld, but meld isn't on your PATH." >&2
@@ -66,7 +74,7 @@ merge-draft: _host
             fi
             ;;
         *)
-            echo "Unsupported MERGE_DRAFT_DIFFTOOL '$difftool'; leave it unset or use 'meld'." >&2
+            echo "Unsupported MERGE_DRAFT_DIFFTOOL '$difftool'; leave it unset or use 'meld' or 'git'." >&2
             exit 1
             ;;
     esac
