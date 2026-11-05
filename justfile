@@ -55,32 +55,67 @@ merge-draft: _host
         echo "No config draft at {{draft}}; create one with 'just draft'." >&2
         exit 1
     fi
+    # Only a fixed list of tools, never the variable itself, so it can't run arbitrary commands.
+    difftool="${MERGE_DRAFT_DIFFTOOL:-}"
+    case "$difftool" in
+        "") ;;
+        meld)
+            if ! command -v meld >/dev/null; then
+                echo "MERGE_DRAFT_DIFFTOOL=meld, but meld isn't on your PATH." >&2
+                exit 1
+            fi
+            ;;
+        *)
+            echo "Unsupported MERGE_DRAFT_DIFFTOOL '$difftool'; leave it unset or use 'meld'." >&2
+            exit 1
+            ;;
+    esac
     # Snapshot the draft outside the workspace and check, show and merge only the
     # snapshot, so the sandbox can't change it between review and merge.
-    staged="$(mktemp -d)"
-    trap 'rm -rf "$staged"' EXIT
+    review="$(mktemp -d)"
+    trap 'rm -rf "$review"' EXIT
+    staged="$review/draft"
+    mkdir "$staged"
     cp -R --preserve=mode,timestamps '{{draft}}/.' "$staged/"
-    # A symlink would let the sandbox change the merged file's content after review.
-    if [ -n "$(find "$staged" ! -type f ! -type d -print -quit)" ]; then
-        (cd "$staged" && find . ! -type f ! -type d) >&2
-        echo "Refusing to merge: the config draft may only contain regular files and directories." >&2
-        exit 1
-    fi
-    # The one devcontainer.json hook the launcher runs on the host.
-    if grep -rlF initializeCommand "$staged" >&2; then
-        echo "Refusing to merge: the files above contain initializeCommand, which runs on the host." >&2
-        exit 1
-    fi
-    # JSON can spell a key with \u escapes, which the check above wouldn't see.
-    if grep -rlE '\\u[0-9a-fA-F]{4}' "$staged" >&2; then
-        echo "Refusing to merge: the files above contain \\u escapes, which could hide initializeCommand." >&2
-        exit 1
-    fi
+    check_staged() {
+        # A symlink would let the sandbox change the merged file's content after review.
+        if [ -n "$(find "$staged" ! -type f ! -type d -print -quit)" ]; then
+            (cd "$staged" && find . ! -type f ! -type d) >&2
+            echo "Refusing to merge: the config draft may only contain regular files and directories." >&2
+            exit 1
+        fi
+        # The one devcontainer.json hook the launcher runs on the host.
+        if grep -rlF initializeCommand "$staged" >&2; then
+            echo "Refusing to merge: the files above contain initializeCommand, which runs on the host." >&2
+            exit 1
+        fi
+        # JSON can spell a key with \u escapes, which the check above wouldn't see.
+        if grep -rlE '\\u[0-9a-fA-F]{4}' "$staged" >&2; then
+            echo "Refusing to merge: the files above contain \\u escapes, which could hide initializeCommand." >&2
+            exit 1
+        fi
+    }
+    check_staged
     if diff -r '{{config}}' "$staged" >/dev/null; then
         echo "The config draft matches the template config; nothing to merge."
         exit 0
     fi
-    diff -ruN '{{config}}' "$staged" || true
+    # Show a copy of the template config next to the snapshot, so both sides get short paths.
+    cp -R --preserve=mode,timestamps '{{config}}' "$review/config"
+    if [ "$difftool" = meld ]; then
+        meld "$review/config" "$staged"
+        # Edits made in Meld land in the snapshot, so check it again.
+        check_staged
+        if diff -r '{{config}}' "$staged" >/dev/null; then
+            echo "After your edits, the config draft matches the template config; nothing to merge."
+            exit 0
+        fi
+    else
+        # GIT_DIR keeps git from finding a repo, so it reads only system and global
+        # config: the workspace's .git/config and a .git in the snapshot are writable
+        # from the sandbox and could set a pager or diff command that runs on the host.
+        (cd "$review" && GIT_DIR=/nonexistent git diff --no-index --color config draft) || [ $? -eq 1 ]
+    fi
     echo
     read -r -p "Replace the template config with the config draft? [y/N] " answer
     if [ "$answer" != y ]; then

@@ -128,8 +128,17 @@ through a config draft, using the development tasks in the root `justfile`
    replaces `.devcontainer/` with the draft, deletions included, and deletes the
    draft. Then run `sandbox rebuild`.
 
+The diff is a coloured `git diff --no-index`, so a pager such as `delta` in your
+global git config applies. Git ignores the repo's `.git/config`, which the
+sandbox can write. To review in Meld instead, run
+`MERGE_DRAFT_DIFFTOOL=meld just merge-draft`; it asks for `y` after you close
+Meld. Edits you make on the draft side are merged on `y` and lost otherwise;
+edits on the template config side are always discarded. No other tool is
+supported.
+
 The merge refuses a draft that contains `initializeCommand` (the launcher would
-run it on the host), `\u` escapes that could spell it, or symlinks.
+run it on the host), `\u` escapes that could spell it, or symlinks. With Meld it
+checks again after Meld closes.
 
 ## What gives the isolation
 - The launcher runs Podman with `--userns=keep-id`, so `vscode` in the sandbox is

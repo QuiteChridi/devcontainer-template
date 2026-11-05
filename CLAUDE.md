@@ -28,7 +28,7 @@ You can't write `.devcontainer/` from the sandbox, by design. Don't try to work 
 
 1. The developer runs `just draft` on the host, which copies `.devcontainer/` to `.devcontainer-draft/` (gitignored).
 2. You edit `.devcontainer-draft/`. If it doesn't exist, ask the developer to run `just draft`; don't create it yourself.
-3. The developer reviews and applies it with `just merge-draft`, then `sandbox rebuild`.
+3. The developer reviews and applies it with `just merge-draft` (`MERGE_DRAFT_DIFFTOOL=meld` reviews in Meld), then `sandbox rebuild`.
 
 The merge refuses drafts containing `initializeCommand`, `\u` escapes, or symlinks, so don't use them. Changes to `bin/sandbox` reach the host only after the developer reviews them with `just install`. The root `justfile` runs on the host as soon as the developer calls `just`, so flag any change you make to it. When you add a sandbox guarantee, add a matching `check` line to `check-sandbox.sh`.
 
