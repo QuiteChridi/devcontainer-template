@@ -41,9 +41,13 @@ Where a repo's tickets live: GitHub Issues, GitLab Issues, or markdown files in 
 _Avoid_: issue system, backlog
 
 **Sandbox check**:
-The in-sandbox verification that the sandbox's guarantees hold. It is the launcher-agnostic way to tell whether anything leaked.
+The verification that the sandbox's guarantees hold. Its in-sandbox part (`.devcontainer/check-sandbox.sh`) is the launcher-agnostic way to tell whether anything leaked; its host-side part, run by the sandbox command, checks what can't be seen from inside, such as published ports.
 _Avoid_: test, health check
+
+**Forward**:
+A developer-started connection from the host's `127.0.0.1` to one port inside the sandbox (`sandbox forward`), existing only while the developer runs it. The agent can't open one.
+_Avoid_: port mapping, published port, tunnel
 
 **Merge checks**:
 The checks that refuse a template config which could run something on the host or change after review: anything but regular files and directories, `initializeCommand`, `\u` escapes. `sandbox check-config` runs them for `just merge-draft`, `sandbox update` and CI.
-_Avoid_: sandbox check (that runs inside the sandbox), safety checks, draft checks
+_Avoid_: sandbox check (that checks a running sandbox), safety checks, draft checks

@@ -3,6 +3,7 @@
 # .devcontainer/ from main into other repos, where it runs on the host.
 # This file can be changed by anyone who can push, so on its own it only catches
 # mistakes; a required status check on main makes it a gate.
+# It also runs the sandbox command's other tests, which need no container.
 name: Merge checks
 
 on:
@@ -25,3 +26,7 @@ jobs:
         run: bin/sandbox check-config .devcontainer
       - name: Test the merge checks
         run: bash tests/check-config.sh
+      - name: Install socat for the forward tests
+        run: sudo apt-get update && sudo DEBIAN_FRONTEND=noninteractive apt-get install -y socat
+      - name: Test sandbox forward and the published-port check
+        run: bash tests/forward-and-port-check.sh

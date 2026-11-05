@@ -6,11 +6,14 @@
 #
 #   sandbox           create or start the sandbox, then open zsh in it
 #   sandbox rebuild   remove the container, create it again, then open zsh in it
-#   sandbox verify    create or start the sandbox, then run the sandbox check in it
+#   sandbox verify    create or start the sandbox, then run the sandbox check
 #   sandbox update    merge the template config from GitHub main into this repo
 #   sandbox check-config <dir>  run the merge checks on a template config
 #   sandbox claude [args]  create or start the sandbox, run the sandbox check,
 #                     then run claude in it (refuses if the check fails)
+#   sandbox forward <port> [host-port]  make <port> in the running sandbox
+#                     reachable on the host's 127.0.0.1:<host-port> (default
+#                     <port>) until Ctrl-C
 # Whenever a container is created, the sandbox check runs before the shell opens.
 set -euo pipefail
 
@@ -56,13 +59,83 @@ if [ "${1:-}" = check-config ]; then
     exit 0
 fi
 
-if [ -f /run/.containerenv ] || [ -f /.dockerenv ]; then
+# SANDBOX_TEST=1 exists only for tests/, so they can run inside the sandbox.
+# The guard prevents mistakes; it isn't a security boundary.
+if [ "${SANDBOX_TEST:-}" != 1 ] && { [ -f /run/.containerenv ] || [ -f /.dockerenv ]; }; then
     die "run this on the host, not inside a container."
 fi
-command -v devcontainer >/dev/null \
-    || die "the devcontainers CLI isn't installed. Install it with: npm install -g @devcontainers/cli"
 
 workspace="$(git rev-parse --show-toplevel 2>/dev/null)" || die "not inside a git repo."
+
+# This repo's containers; pass -a to include stopped ones. The devcontainers
+# CLI labels its containers with the workspace folder.
+containers() {
+    podman ps -q "$@" --filter "label=devcontainer.local_folder=$workspace"
+}
+
+# Sets $container to this repo's one running container. Fails with the reason
+# in $container_problem otherwise.
+find_running_container() {
+    local ids
+    container="" container_problem=""
+    if ! ids="$(containers)"; then
+        container_problem="podman ps failed"
+    elif [ -z "$ids" ]; then
+        container_problem="this repo's sandbox isn't running; start it with 'sandbox' first"
+    elif [ "$(wc -l <<<"$ids")" -gt 1 ]; then
+        container_problem="several containers are running for $workspace: $(tr '\n' ' ' <<<"$ids")"
+    else
+        container="$ids"
+    fi
+    [ -n "$container" ]
+}
+
+# Per connection of a forward: a socat in the container connects stdin/stdout
+# to the sandbox port. Exported to the socat that runs it, since socat's own
+# quoting rules differ between versions; podman exits 125 when it couldn't
+# reach the container.
+forward_connection() {
+    local port="$SANDBOX_FORWARD_PORT" rc=0
+    podman exec -i "$SANDBOX_FORWARD_ID" socat - "TCP:127.0.0.1:$port" || rc=$?
+    case "$rc" in
+        0) ;;
+        125) echo "sandbox: couldn't reach the sandbox container; if it was rebuilt or stopped, start it and run 'sandbox forward $port' again." >&2 ;;
+        *) echo "sandbox: the connection to port $port in the sandbox failed; is anything listening there?" >&2 ;;
+    esac
+}
+
+# Make <port> in the sandbox reachable on the host's 127.0.0.1:<host-port>
+# while this runs. Each connection goes through podman exec, so the sandbox
+# needs no published ports. Starts and changes nothing in the sandbox.
+forward() {
+    [ $# -ge 1 ] && [ $# -le 2 ] || die "usage: sandbox forward <port> [host-port]"
+    local port="$1" host_port="${2:-$1}" p
+    for p in "$port" "$host_port"; do
+        [[ $p =~ ^[0-9]{1,5}$ ]] && [ $((10#$p)) -ge 1 ] && [ $((10#$p)) -le 65535 ] \
+            || die "'$p' isn't a port; use a number from 1 to 65535."
+    done
+    port=$((10#$port)) host_port=$((10#$host_port))
+    command -v podman >/dev/null || die "podman isn't installed."
+    command -v socat >/dev/null \
+        || die "socat isn't installed on the host. Install it with your package manager, e.g. sudo dnf install socat"
+    find_running_container || die "$container_problem."
+    if (exec 3<>"/dev/tcp/127.0.0.1/$host_port") 2>/dev/null; then
+        die "127.0.0.1:$host_port is already in use; pick another host port: sandbox forward $port <host-port>"
+    fi
+    echo "Forwarding 127.0.0.1:$host_port -> sandbox:$port, Ctrl-C to stop"
+    export SANDBOX_FORWARD_ID="$container" SANDBOX_FORWARD_PORT="$port"
+    export -f forward_connection
+    exec socat "TCP-LISTEN:$host_port,bind=127.0.0.1,reuseaddr,fork" EXEC:"bash -c forward_connection"
+}
+
+# Doesn't need the devcontainers CLI: it only talks to podman.
+if [ "${1:-}" = forward ]; then
+    shift
+    forward "$@"
+fi
+
+command -v devcontainer >/dev/null \
+    || die "the devcontainers CLI isn't installed. Install it with: npm install -g @devcontainers/cli"
 config="$workspace/.devcontainer"
 marker="$config/.template-version"
 template_url="git@github.com:QuiteChridi/devcontainer-template.git"
@@ -75,13 +148,36 @@ require_config() {
 flags=(--docker-path podman --workspace-folder "$workspace")
 
 
-# The devcontainers CLI labels its containers with the workspace folder.
 has_container() {
-    [ -n "$(podman ps -aq --filter "label=devcontainer.local_folder=$workspace")" ]
+    [ -n "$(containers -a)" ]
 }
 
+# The sandbox check: the in-sandbox part, then the host-side part, which checks
+# what can't be seen from inside the container.
 verify() {
-    devcontainer exec "${flags[@]}" bash .devcontainer/check-sandbox.sh
+    local rc=0
+    devcontainer exec "${flags[@]}" bash .devcontainer/check-sandbox.sh || rc=1
+    check_no_published_ports || rc=1
+    return $rc
+}
+
+# A forward is the only way in from the host, so no port may be published
+# (appPort, runArgs, or a launcher that adds them).
+check_no_published_ports() {
+    local problem ports
+    if ! find_running_container; then
+        problem="$container_problem"
+    elif ! ports="$(podman port "$container")"; then
+        problem="podman port $container failed"
+    elif [ -n "$ports" ]; then
+        problem="$(sed 's/^/published port: /' <<<"$ports")"
+    else
+        echo "ok    no published ports (host side)"
+        return 0
+    fi
+    echo "FAIL  no published ports (host side)"
+    sed 's/^/      /' <<<"$problem"
+    return 1
 }
 
 # Run a command (default zsh) in the sandbox. Commits there are made as you:
@@ -307,9 +403,10 @@ case "${1:-}" in
         open_shell claude "$@"
         ;;
     -h|--help|help)
-        sed -n '2,14s/^# \{0,1\}//p' "$0"
+        # The header comment, up to the first line that isn't one.
+        sed -n '2,/^[^#]/s/^# \{0,1\}//p' "$0"
         ;;
     *)
-        die "unknown command '$1'. Usage: sandbox [rebuild|verify|update|check-config <dir>|claude [args]]"
+        die "unknown command '$1'. Usage: sandbox [rebuild|verify|update|check-config <dir>|claude [args]|forward <port> [host-port]]"
         ;;
 esac

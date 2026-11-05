@@ -16,8 +16,8 @@ Then install the sandbox command from this repo (needs
 It's a copy, not a symlink: `bin/sandbox` is writable from this repo's sandbox,
 and the installed copy runs on your host for every repo. Rerun `just install`
 to update it; it shows the diff first. The terms used here (host, sandbox,
-template config, launcher, sandbox command, config draft, sandbox check) are
-defined in `GLOSSARY.md`.
+template config, launcher, sandbox command, config draft, sandbox check,
+forward) are defined in `GLOSSARY.md`.
 
 To use the template in another repo, run `sandbox update` there. Nothing else
 is needed in that repo; change its copy by hand on the host.
@@ -40,9 +40,10 @@ is on `main` ends up running on your host.
 ## Daily use (host)
     sandbox           # create or start the sandbox, then open zsh in it
     sandbox rebuild   # recreate the container, then open zsh in it
-    sandbox verify    # run the sandbox check in the sandbox
+    sandbox verify    # start the sandbox and run the sandbox check
     sandbox update    # merge the template config from GitHub main into this repo
     sandbox claude    # start the sandbox, run the sandbox check, then claude in it
+    sandbox forward 4387   # reach port 4387 in the sandbox on the host, until Ctrl-C
 
 They work from anywhere inside a repo that has the template config.
 
@@ -57,7 +58,9 @@ check every time, refusing to start `claude` if it fails. So that typing
 only lives in your host shell; inside the sandbox `claude` is the real one.
 
 Whenever `sandbox` or `sandbox rebuild` creates a container, it runs the
-sandbox check (`bash .devcontainer/check-sandbox.sh`) before opening the shell.
+sandbox check before opening the shell: `bash .devcontainer/check-sandbox.sh`
+inside, then a host-side part that fails if the container has any published
+port.
 If the check fails, it says so and waits for Enter; don't start `claude` until
 it passes. `sandbox verify` runs the check again at any time. Commit inside the sandbox, push from the host
 (see "Git and trackers"). One repo per sandbox.
@@ -67,6 +70,43 @@ The sandbox command always passes `--docker-path podman`. A plain
 engine where root in the sandbox is root on the host. The sandbox check fails
 in that case. To use another engine, call the devcontainers CLI yourself and
 rely on the sandbox check.
+
+## Forwards and lavish-axi
+Nothing in the sandbox is reachable from the host, except through a forward
+you start yourself:
+
+    sandbox forward <port> [host-port]
+
+While it runs (Ctrl-C stops it), `127.0.0.1:<host-port>` on the host connects
+to `<port>` inside the sandbox; the host port defaults to the same number. It
+listens on `127.0.0.1` only, needs `socat` on the host, and starts and changes
+nothing in the sandbox. Each connection goes through `podman exec`, so the
+sandbox publishes no ports (the sandbox check fails if it does). The agent
+can't open a forward. A forward started before `sandbox rebuild` fails on the
+next connection; start it again. If the host port is taken, for example by
+another sandbox's forward, pass another one (`sandbox forward 4387 4388`) and
+change the port in the link. Why it works this way:
+`docs/adr/0001-forwards-go-through-podman-exec.md`.
+
+**Reviewing pages with [lavish-axi](https://github.com/kunchenguid/lavish-axi).**
+Every sandbox has `lavish-axi`, with its usage data turned off
+(`LAVISH_AXI_TELEMETRY=0`) and without trying to open a browser
+(`LAVISH_AXI_NO_OPEN=1`). When the agent opens a page with it, it prints a
+link on port 4387. Run this in a second host terminal and open the link:
+
+    sandbox forward 4387
+
+Your notes on the page reach the agent through `lavish-axi poll`.
+
+**What a forward lets through.** While a forward runs, the server behind it is
+reachable from every process on your host, and it has no authentication. For
+lavish that means reading any file in the page's folder (dotfiles included)
+and posting feedback to the agent, since its page keys are derived from the
+file path. The pages are the agent's: their scripts run in your host browser
+and can start downloads, open pop-ups that leave lavish's sandboxed frame, and
+send blind requests to services on localhost or your LAN. `lavish-axi share`
+publishes a page on the internet; it isn't blocked (the agent has `sudo` and
+internet access anyway).
 
 ## Git and trackers
 **Commits.** The sandbox command reads `user.name` and `user.email` from git on
@@ -95,8 +135,10 @@ Markdown tickets need no login.
 SessionStart hook to the Claude settings in the shared `claude-config` volume.
 
 **Breaking change:** that hook reaches every sandbox as soon as one sandbox has
-it, and it fails at session start in a sandbox without `gh-axi`. Run
-`sandbox update` and then `sandbox rebuild` in every repo that uses this template.
+it, and it fails at session start in a sandbox without `gh-axi`. The same goes
+for the hook `lavish-axi setup hooks` adds (see "Forwards and lavish-axi"):
+it fails in a sandbox without `lavish-axi`. Run `sandbox update` and then
+`sandbox rebuild` in every repo that uses this template.
 
 **Pushing** is up to you: the sandbox checks that no credential comes from the
 host, not what your token may do. The recommended default is a token that can
@@ -178,6 +220,8 @@ forwarding. The sandbox check tells you if something leaked.
   sandbox can change `gh`/`glab` config (aliases, hosts) that the others use,
   like `claude-config` already allows for Claude settings and hooks.
 - Network firewall (allowlist) - Claude can still send repo content out.
+  Revisit forwards when adding one: they run `socat` inside the sandbox to
+  reach its loopback, which egress control must keep working.
 - The `Merge checks` workflow isn't a required status check on `main`, and
   anyone who can push can change it, so it catches mistakes but not a
   malicious push. `sandbox update` runs the merge checks itself either way.
