@@ -30,13 +30,15 @@ You can't write `.devcontainer/` from the sandbox, by design. Don't try to work 
 2. You edit `.devcontainer-draft/`. If it doesn't exist, ask the developer to run `just draft`; don't create it yourself.
 3. The developer reviews and applies it with `just merge-draft` (in Meld if installed, else `git diff`; `MERGE_DRAFT_DIFFTOOL=git|meld` forces one), then `sandbox rebuild`.
 
-The merge refuses drafts containing `initializeCommand`, `\u` escapes, or symlinks, so don't use them. These merge checks live only in `check_config` in `bin/sandbox`; `merge-draft` runs the installed copy, `sandbox update` and CI (`.github/workflows/merge-checks.yml`) run them too. Change them test-first in `tests/check-config.sh`. Changes to `bin/sandbox` reach the host only after the developer reviews them with `just install`. The root `justfile` runs on the host as soon as the developer calls `just`, so flag any change you make to it. When you add a sandbox guarantee, add a matching `check` line to `check-sandbox.sh`, or, for a guarantee about the container's outside (seen only from the host), to the host-side part in `bin/sandbox`.
+`just draft` refuses if a draft exists. `just merge-draft` replaces `.devcontainer/` with the draft, deletions included, then deletes the draft. In Meld, edits on the draft side are merged on `y` and lost otherwise; edits on the template config side are always discarded; the merge checks run again after Meld closes. The `git` mode is a coloured `git diff --no-index` that ignores the repo's `.git/config` (the sandbox can write it), so a pager like `delta` from the global config applies.
+
+The merge refuses drafts containing `initializeCommand`, `\u` escapes, or symlinks, so don't use them. These merge checks live only in `check_config` in `bin/sandbox`; `merge-draft` runs the installed copy, `sandbox update` and CI (`.github/workflows/merge-checks.yml`, which also runs `tests/check-config.sh`; not a required status check, so it catches mistakes, not a malicious push) run them too. Change them test-first in `tests/check-config.sh`. Changes to `bin/sandbox` reach the host only after the developer reviews them with `just install`. The root `justfile` runs on the host as soon as the developer calls `just`, so flag any change you make to it. When you add a sandbox guarantee, add a matching `check` line to `check-sandbox.sh`, or, for a guarantee about the container's outside (seen only from the host), to the host-side part in `bin/sandbox`.
 
 ## Agent skills
 
 ### Issue tracker
 
-Issues live in GitHub Issues for QuiteChridi/devcontainer-template, via `gh`. See `docs/agents/issue-tracker.md`.
+Issues live in GitLab Issues for schmidiandchridi-group/devcontainer-template, via `glab`. See `docs/agents/issue-tracker.md`.
 
 ### Triage labels
 
