@@ -4,6 +4,9 @@
 # it to ~/.local/bin; it's never symlinked, so the sandbox can't change the
 # installed copy.
 #
+#   sandbox [--engine podman|docker] <command> ...
+#   (or set SANDBOX_ENGINE=podman|docker; defaults to podman, falling back to docker)
+#
 #   sandbox           create or start the sandbox, then open zsh in it
 #   sandbox rebuild   remove the container, create it again, then open zsh in it
 #   sandbox verify    create or start the sandbox, then run the sandbox check
@@ -11,6 +14,8 @@
 #   sandbox check-config <dir>  run the merge checks on a template config
 #   sandbox claude [args]  create or start the sandbox, run the sandbox check,
 #                     then run claude in it (refuses if the check fails)
+#   sandbox agy [args]  create or start the sandbox, run the sandbox check,
+#                     then run agy --dangerously-skip-permissions in it (refuses if the check fails)
 #   sandbox forward <port> [host-port]  make <port> in the running sandbox
 #                     reachable on the host's 127.0.0.1:<host-port> (default
 #                     <port>) until Ctrl-C
@@ -18,6 +23,30 @@
 set -euo pipefail
 
 die() { echo "sandbox: $*" >&2; exit 1; }
+
+engine_arg=""
+while [ $# -gt 0 ]; do
+    case "$1" in
+        --engine)
+            [ $# -ge 2 ] || die "--engine requires an argument: podman or docker."
+            engine_arg="$2"
+            shift 2
+            ;;
+        --engine=*)
+            engine_arg="${1#--engine=}"
+            shift
+            ;;
+        *)
+            break
+            ;;
+    esac
+done
+if [ -n "$engine_arg" ]; then
+    case "$engine_arg" in
+        podman|docker) ;;
+        *) die "unsupported engine '$engine_arg'; use 'podman' or 'docker'." ;;
+    esac
+fi
 
 # The merge checks: refuse a template config that could run something on the
 # host or change after review. merge-draft, update and CI all run these.
@@ -67,10 +96,30 @@ fi
 
 workspace="$(git rev-parse --show-toplevel 2>/dev/null)" || die "not inside a git repo."
 
+# Resolve the container engine: explicit --engine / SANDBOX_ENGINE first,
+# otherwise prefer podman and fall back to docker.
+engine=""
+resolve_engine() {
+    local requested="${engine_arg:-${SANDBOX_ENGINE:-}}"
+    if [ -n "$requested" ]; then
+        case "$requested" in
+            podman|docker) engine="$requested" ;;
+            *) die "unsupported engine '$requested'; use 'podman' or 'docker'." ;;
+        esac
+        command -v "$engine" >/dev/null || die "$engine isn't installed."
+    elif command -v podman >/dev/null; then
+        engine=podman
+    elif command -v docker >/dev/null; then
+        engine=docker
+    else
+        die "podman isn't installed (nor is docker)."
+    fi
+}
+
 # This repo's containers; pass -a to include stopped ones. The devcontainers
 # CLI labels its containers with the workspace folder.
 containers() {
-    podman ps -q "$@" --filter "label=devcontainer.local_folder=$workspace"
+    "$engine" ps -q "$@" --filter "label=devcontainer.local_folder=$workspace"
 }
 
 # Sets $container to this repo's one running container. Fails with the reason
@@ -79,7 +128,7 @@ find_running_container() {
     local ids
     container="" container_problem=""
     if ! ids="$(containers)"; then
-        container_problem="podman ps failed"
+        container_problem="$engine ps failed"
     elif [ -z "$ids" ]; then
         container_problem="this repo's sandbox isn't running; start it with 'sandbox' first"
     elif [ "$(wc -l <<<"$ids")" -gt 1 ]; then
@@ -95,8 +144,8 @@ find_running_container() {
 # quoting rules differ between versions; podman exits 125 when it couldn't
 # reach the container.
 forward_connection() {
-    local port="$SANDBOX_FORWARD_PORT" rc=0
-    podman exec -i "$SANDBOX_FORWARD_ID" socat - "TCP:127.0.0.1:$port" || rc=$?
+    local port="$SANDBOX_FORWARD_PORT" eng="${SANDBOX_FORWARD_ENGINE:-podman}" rc=0
+    "$eng" exec -i "$SANDBOX_FORWARD_ID" socat - "TCP:127.0.0.1:$port" || rc=$?
     case "$rc" in
         0) ;;
         125) echo "sandbox: couldn't reach the sandbox container; if it was rebuilt or stopped, start it and run 'sandbox forward $port' again." >&2 ;;
@@ -105,7 +154,7 @@ forward_connection() {
 }
 
 # Make <port> in the sandbox reachable on the host's 127.0.0.1:<host-port>
-# while this runs. Each connection goes through podman exec, so the sandbox
+# while this runs. Each connection goes through <engine> exec, so the sandbox
 # needs no published ports. Starts and changes nothing in the sandbox.
 forward() {
     [ $# -ge 1 ] && [ $# -le 2 ] || die "usage: sandbox forward <port> [host-port]"
@@ -115,7 +164,7 @@ forward() {
             || die "'$p' isn't a port; use a number from 1 to 65535."
     done
     port=$((10#$port)) host_port=$((10#$host_port))
-    command -v podman >/dev/null || die "podman isn't installed."
+    resolve_engine
     command -v socat >/dev/null \
         || die "socat isn't installed on the host. Install it with your package manager, e.g. sudo dnf install socat"
     find_running_container || die "$container_problem."
@@ -123,12 +172,12 @@ forward() {
         die "127.0.0.1:$host_port is already in use; pick another host port: sandbox forward $port <host-port>"
     fi
     echo "Forwarding 127.0.0.1:$host_port -> sandbox:$port, Ctrl-C to stop"
-    export SANDBOX_FORWARD_ID="$container" SANDBOX_FORWARD_PORT="$port"
+    export SANDBOX_FORWARD_ID="$container" SANDBOX_FORWARD_PORT="$port" SANDBOX_FORWARD_ENGINE="$engine"
     export -f forward_connection
     exec socat "TCP-LISTEN:$host_port,bind=127.0.0.1,reuseaddr,fork" EXEC:"bash -c forward_connection"
 }
 
-# Doesn't need the devcontainers CLI: it only talks to podman.
+# Doesn't need the devcontainers CLI: it only talks to the container engine.
 if [ "${1:-}" = forward ]; then
     shift
     forward "$@"
@@ -144,9 +193,18 @@ require_config() {
     [ -f "$config/devcontainer.json" ] || die "no .devcontainer/devcontainer.json in $workspace."
 }
 
-# Always Podman, so a Docker engine on the host is never picked by accident.
-flags=(--docker-path podman --workspace-folder "$workspace")
+flags=()
+init_launcher() {
+    resolve_engine
+    flags=(--docker-path "$engine" --workspace-folder "$workspace")
+}
 
+# Ensure host paths referenced by Antigravity bind mounts exist so
+# devcontainer up doesn't fail on a fresh host.
+ensure_host_gemini_paths() {
+    [ -d "$HOME/.gemini/config/skills" ] || mkdir -p "$HOME/.gemini/config/skills"
+    [ -e "$HOME/.gemini/GEMINI.md" ] || [ -L "$HOME/.gemini/GEMINI.md" ] || : > "$HOME/.gemini/GEMINI.md"
+}
 
 has_container() {
     [ -n "$(containers -a)" ]
@@ -167,8 +225,8 @@ check_no_published_ports() {
     local problem ports
     if ! find_running_container; then
         problem="$container_problem"
-    elif ! ports="$(podman port "$container")"; then
-        problem="podman port $container failed"
+    elif ! ports="$("$engine" port "$container")"; then
+        problem="$engine port $container failed"
     elif [ -n "$ports" ]; then
         problem="$(sed 's/^/published port: /' <<<"$ports")"
     else
@@ -375,6 +433,8 @@ merge_path() {
 case "${1:-}" in
     "")
         require_config
+        init_launcher
+        ensure_host_gemini_paths
         created=no
         has_container || created=yes
         devcontainer up "${flags[@]}"
@@ -383,12 +443,16 @@ case "${1:-}" in
         ;;
     rebuild)
         require_config
+        init_launcher
+        ensure_host_gemini_paths
         devcontainer up "${flags[@]}" --remove-existing-container
         verify_new
         open_shell
         ;;
     verify)
         require_config
+        init_launcher
+        ensure_host_gemini_paths
         devcontainer up "${flags[@]}"
         verify
         ;;
@@ -399,16 +463,29 @@ case "${1:-}" in
         # Check every time, not only on a new container: this is the path that
         # starts claude, so it never does so in a sandbox that fails the check.
         require_config
+        init_launcher
+        ensure_host_gemini_paths
         devcontainer up "${flags[@]}" >/dev/null
         out="$(verify 2>&1)" || { printf '%s\n' "$out" >&2; die "the sandbox check failed; not starting claude."; }
         shift
         open_shell claude "$@"
+        ;;
+    agy)
+        # Check every time, not only on a new container: this is the path that
+        # starts agy, so it never does so in a sandbox that fails the check.
+        require_config
+        init_launcher
+        ensure_host_gemini_paths
+        devcontainer up "${flags[@]}" >/dev/null
+        out="$(verify 2>&1)" || { printf '%s\n' "$out" >&2; die "the sandbox check failed; not starting agy."; }
+        shift
+        open_shell agy --dangerously-skip-permissions "$@"
         ;;
     -h|--help|help)
         # The header comment, up to the first line that isn't one.
         sed -n '2,/^[^#]/s/^# \{0,1\}//p' "$0"
         ;;
     *)
-        die "unknown command '$1'. Usage: sandbox [rebuild|verify|update|check-config <dir>|claude [args]|forward <port> [host-port]]"
+        die "unknown command '$1'. Usage: sandbox [--engine podman|docker] [rebuild|verify|update|check-config <dir>|claude [args]|agy [args]|forward <port> [host-port]]"
         ;;
 esac
