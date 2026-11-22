@@ -15,6 +15,7 @@ cleanup() {
 trap cleanup EXIT
 failures=0
 command -v socat >/dev/null || { echo "socat is needed for these tests."; exit 1; }
+command -v ss >/dev/null || { echo "ss (iproute2) is needed for these tests."; exit 1; }
 
 # SANDBOX_TEST skips the sandbox command's "not inside a container" guard.
 export SANDBOX_TEST=1

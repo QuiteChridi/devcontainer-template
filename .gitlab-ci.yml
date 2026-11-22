@@ -27,7 +27,7 @@ merge-checks:
   image: ubuntu:24.04@sha256:9c7f200c07e3d4a03e7249d2c16bf66a51120fb876aa2242cf31451412543289
   script:
     - apt-get update
-    - DEBIAN_FRONTEND=noninteractive apt-get install -y --no-install-recommends git socat
+    - DEBIAN_FRONTEND=noninteractive apt-get install -y --no-install-recommends git socat iproute2
     # As root, chmod 000 doesn't stop reads, so the "unreadable is refused" tests would fail.
     - useradd --create-home ci
     - su ci -c 'bin/sandbox check-config .devcontainer'
