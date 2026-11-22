@@ -24,10 +24,6 @@ _Avoid_: provider, runner, IDE
 The host-installed `sandbox` script that drives the launcher with this template's safe defaults (always Podman) for whatever repo you're in. It isn't part of the template config; its source is `bin/sandbox` in the template repo, installed as a copy.
 _Avoid_: launcher, alias, wrapper
 
-**Locked**:
-The template config's permanent state: the sandbox can read it but never modify it. There is no unlocked state; the template config is only changed from the host.
-_Avoid_: read-only mode, protected, unlocked
-
 **Config draft**:
 A copy of the template config inside the workspace, where the sandbox may propose changes. It has no effect until a human reviews it on the host and merges it into the template config.
 _Avoid_: staging, working copy, src config
@@ -35,10 +31,6 @@ _Avoid_: staging, working copy, src config
 **Template version**:
 The template commit a repo's copy of the template config was last updated to, recorded by `sandbox update` in `.devcontainer/.template-version`. It is the base of the next update's three-way merge.
 _Avoid_: lock file, pin
-
-**Tracker**:
-Where a repo's tickets live: GitHub Issues, GitLab Issues, or markdown files in the repo itself. Each repo picks one. The agent reads and edits tickets there with whatever rights the sandbox owner's token grants.
-_Avoid_: issue system, backlog
 
 **Sandbox check**:
 The verification that the sandbox's guarantees hold. Its in-sandbox part (`.devcontainer/check-sandbox.sh`) is the launcher-agnostic way to tell whether anything leaked; its host-side part, run by the sandbox command, checks what can't be seen from inside, such as published ports.

@@ -218,7 +218,9 @@ update() {
     local remote
     for remote in $(git -C "$workspace" remote); do
         case "$(git -C "$workspace" remote get-url "$remote")" in
-            *QuiteChridi/devcontainer-template|*QuiteChridi/devcontainer-template.git)
+            # Released on GitHub, developed on GitLab.
+            *[:/]QuiteChridi/devcontainer-template|*[:/]QuiteChridi/devcontainer-template.git|\
+            *[:/]schmidiandchridi-group/devcontainer-template|*[:/]schmidiandchridi-group/devcontainer-template.git)
                 die "this is the template repo; change its template config with 'just draft' and 'just merge-draft'." ;;
         esac
     done
