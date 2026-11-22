@@ -62,6 +62,10 @@ running on your host. To run the merge checks on any folder yourself, use
 
 They work from anywhere inside a repo that has the template config.
 
+A forward finds its container once, so restart it after `sandbox rebuild`. Two
+sandboxes serving the same port need different host ports
+(`sandbox forward 4387 4388`).
+
 `sandbox claude` passes its arguments on to `claude` and runs the sandbox
 check every time, refusing to start `claude` if it fails. So that typing
 `claude` on the host never starts it there by accident, add this to your host's
