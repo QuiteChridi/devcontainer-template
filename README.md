@@ -53,6 +53,9 @@ running on your host. To run the merge checks on any folder yourself, use
 
 ## Daily use (host)
     sandbox           # create or start the sandbox, then open zsh in it
+    sandbox up        # create or start the sandbox and run the sandbox check
+    sandbox exec <cmd...>  # run a command in the running sandbox
+    sandbox down      # stop and remove this repo's sandbox container(s)
     sandbox rebuild   # recreate the container, then open zsh in it
     sandbox verify    # start the sandbox and run the sandbox check
     sandbox update    # merge the template config from the template repo's main into this repo
