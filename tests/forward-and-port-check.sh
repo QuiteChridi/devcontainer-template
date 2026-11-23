@@ -38,17 +38,21 @@ case "$1" in
         shift 3
         exec "$@"
         ;;
+    rm)
+        [ -n "${FAKE_RM_LOG:-}" ] && printf '%s\n' "$*" >> "$FAKE_RM_LOG"
+        ;;
     *) echo "fake podman: unexpected $*" >&2; exit 125 ;;
 esac
 EOF
 # The fake devcontainers CLI: `up` does nothing, the in-sandbox check passes,
-# and `claude` only says it started.
+# `claude` says it started, and `exec echo ...` echoes its message.
 cat > "$tmp/bin/devcontainer" <<'EOF'
 #!/usr/bin/env bash
 case "$1 ${*: -1}" in
     "up "*) ;;
     "exec .devcontainer/check-sandbox.sh") echo "ok    in-sandbox check" ;;
     "exec claude") echo "claude started" ;;
+    "exec echo-ok") echo "exec ran" ;;
     *) echo "fake devcontainer: unexpected $*" >&2; exit 1 ;;
 esac
 EOF
@@ -227,6 +231,41 @@ FAKE_PORTS="4387/tcp -> 0.0.0.0:4387" check fail "claude refuses with a publishe
 ok=yes
 grep -qF "claude started" "$tmp/out" && ok=no
 report "$ok" "claude doesn't start with a published port" "$tmp/out"
+
+# --- non-interactive lifecycle commands: up, exec, down ---
+FAKE_PORTS="" check pass "up starts and verifies without published ports" up "ok    no published ports"
+FAKE_PORTS="4387/tcp -> 0.0.0.0:4387" check fail "up fails when a port is published" up "4387/tcp -> 0.0.0.0:4387"
+
+# sandbox exec runs command when running and skips verify; refuses if not running or no command
+if timeout 10 "$root/bin/sandbox" exec echo-ok >"$tmp/out" 2>&1 && grep -qF "exec ran" "$tmp/out" && ! grep -qF "in-sandbox check" "$tmp/out"; then
+    report yes "exec runs command in running container without re-running verify"
+else
+    report no "exec runs command in running container without re-running verify" "$tmp/out"
+fi
+if ! timeout 10 "$root/bin/sandbox" exec >"$tmp/out" 2>&1 && grep -qF "usage: sandbox exec" "$tmp/out"; then
+    report yes "exec without command prints usage and fails"
+else
+    report no "exec without command prints usage and fails" "$tmp/out"
+fi
+if ! FAKE_ID="" timeout 10 "$root/bin/sandbox" exec echo-ok >"$tmp/out" 2>&1 && grep -qF "isn't running" "$tmp/out"; then
+    report yes "exec fails when container isn't running"
+else
+    report no "exec fails when container isn't running" "$tmp/out"
+fi
+
+# sandbox down removes containers via podman rm -f and succeeds cleanly when none exist
+: > "$tmp/rm.log"
+if FAKE_RM_LOG="$tmp/rm.log" timeout 10 "$root/bin/sandbox" down >"$tmp/out" 2>&1 && grep -qF -- "-f c0ffee" "$tmp/rm.log"; then
+    report yes "down removes existing containers via podman rm -f"
+else
+    report no "down removes existing containers via podman rm -f" "$tmp/out"
+fi
+: > "$tmp/rm.log"
+if FAKE_ID="" FAKE_RM_LOG="$tmp/rm.log" timeout 10 "$root/bin/sandbox" down >"$tmp/out" 2>&1 && [ ! -s "$tmp/rm.log" ]; then
+    report yes "down succeeds with no containers"
+else
+    report no "down succeeds with no containers" "$tmp/out"
+fi
 
 [ "$failures" -eq 0 ] || { echo "$failures failed."; exit 1; }
 echo "All passed."
