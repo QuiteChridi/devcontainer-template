@@ -5,6 +5,9 @@
 # installed copy.
 #
 #   sandbox           create or start the sandbox, then open zsh in it
+#   sandbox up        create or start the sandbox and run the sandbox check
+#   sandbox exec <cmd...>  run a command inside the running sandbox
+#   sandbox down      stop and remove this repo's sandbox container(s)
 #   sandbox rebuild   remove the container, create it again, then open zsh in it
 #   sandbox verify    create or start the sandbox, then run the sandbox check
 #   sandbox update    merge the template config from GitHub main into this repo
@@ -381,6 +384,25 @@ case "${1:-}" in
         [ "$created" = no ] || verify_new
         open_shell
         ;;
+    up)
+        require_config
+        devcontainer up "${flags[@]}"
+        verify
+        ;;
+    exec)
+        require_config
+        shift
+        [ $# -ge 1 ] || die "usage: sandbox exec <command> [args...]"
+        find_running_container || die "$container_problem."
+        open_shell "$@"
+        ;;
+    down)
+        ids="$(containers -a)" || die "podman ps failed."
+        if [ -n "$ids" ]; then
+            # shellcheck disable=SC2086
+            podman rm -f $ids >/dev/null
+        fi
+        ;;
     rebuild)
         require_config
         devcontainer up "${flags[@]}" --remove-existing-container
@@ -409,6 +431,6 @@ case "${1:-}" in
         sed -n '2,/^[^#]/s/^# \{0,1\}//p' "$0"
         ;;
     *)
-        die "unknown command '$1'. Usage: sandbox [rebuild|verify|update|check-config <dir>|claude [args]|forward <port> [host-port]]"
+        die "unknown command '$1'. Usage: sandbox [up|exec <cmd...>|down|rebuild|verify|update|check-config <dir>|claude [args]|forward <port> [host-port]]"
         ;;
 esac
