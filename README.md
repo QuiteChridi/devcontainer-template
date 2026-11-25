@@ -1,10 +1,10 @@
 # Agent sandbox devcontainer
 
-A devcontainer template that sandboxes AI Agents (currently only Claude Code). The repo in which the sandbox is launched is mounted into the container, so the Agent can only see the repo, not the rest of your machine.
+A devcontainer template that sandboxes AI Agents (**Claude Code** and **Antigravity `agy`**). The repo in which the sandbox is launched is mounted into the container, so the Agent can only see the repo (plus the explicitly mounted agent configuration), not the rest of your machine.
  
-The repo consists of two parts of functionality: the .devcontainer folder, which is copied inside your repo to launch the devcontainer and the scripts located under bin/sandbox which are installed on your machine and provide a wrapper arround the devcontainers cli tools for ease of use. These are fully optional
+The repo consists of two parts of functionality: the `.devcontainer` folder, which is copied inside your repo to launch the devcontainer, and the script located at `bin/sandbox`, which is installed on your machine and provides a wrapper around the devcontainers CLI tools for ease of use.
 
-The sandbox commands use rootless Podman as a container engine. 
+The sandbox commands support **rootless Podman** (preferred) and **Docker** (fallback or explicit selection, including Linux and Windows/WSL2 Docker).
 
 ## Quick start (host)
     npm install -g @devcontainers/cli     # the launcher
@@ -12,6 +12,7 @@ The sandbox commands use rootless Podman as a container engine.
     cd your-repo
     sandbox update                        # add the template config to your repo
     sandbox claude                        # start the sandbox, check it, run claude
+    sandbox agy                           # start the sandbox, check it, run agy (unrestricted in sandbox)
 
 Details for each step are below. The terms used here (host, sandbox, template
 config, launcher, sandbox command, sandbox check, forward) are defined in
@@ -60,58 +61,36 @@ running on your host. To run the merge checks on any folder yourself, use
     sandbox verify    # start the sandbox and run the sandbox check
     sandbox update    # merge the template config from the template repo's main into this repo
     sandbox claude    # start the sandbox, run the sandbox check, then claude in it
+    sandbox agy       # start the sandbox, run the sandbox check, then agy (--dangerously-skip-permissions)
     sandbox forward <port> [host-port]   # forward <port> in the sandbox on the host
     sandbox check-config <dir>   # run the merge checks on a folder
 
-They work from anywhere inside a repo that has the template config.
+They work from anywhere inside a repo that has the template config. Pass `--engine podman|docker` before the subcommand (or set `SANDBOX_ENGINE=podman|docker`) to pick the container engine explicitly; otherwise `sandbox` uses `podman` if installed and falls back to `docker`.
 
 A forward finds its container once, so restart it after `sandbox rebuild`. Two
 sandboxes serving the same port need different host ports
 (`sandbox forward 4387 4388`).
 
-`sandbox claude` passes its arguments on to `claude` and runs the sandbox
-check every time, refusing to start `claude` if it fails. So that typing
-`claude` on the host never starts it there by accident, add this to your host's
-`~/.zshrc` or `~/.bashrc`:
+`sandbox claude` and `sandbox agy` pass their arguments on to `claude` / `agy` (with `--dangerously-skip-permissions` for `agy`) and run the sandbox check every time, refusing to start the agent if it fails. So that typing `claude` or `agy` on the host never starts it there by accident, add this to your host's `~/.zshrc` or `~/.bashrc`: antigravity as harness & docker as engine)
 
     claude() { sandbox claude "$@"; }
+    agy() { sandbox agy "$@"; }
 
-`command claude` still reaches the host's `claude` if you need it. The function
-only lives in your host shell; inside the sandbox `claude` is the real one.
+`command claude` / `command agy` still reach the host binaries if you need them. The functions only live in your host shell; inside the sandbox `claude` and `agy` are the real ones.
 
-Whenever `sandbox` or `sandbox rebuild` creates a container, it runs the
-sandbox check before opening the shell: `bash .devcontainer/check-sandbox.sh`
-inside, then a host-side part that fails if the container has any published
-port. If the check fails, it says so and waits for Enter; don't start `claude`
-until it passes. `sandbox verify` runs the check again at any time.
+Whenever `sandbox` or `sandbox rebuild` creates a container, it runs the sandbox check before opening the shell: `bash .devcontainer/check-sandbox.sh` inside, then a host-side part that fails if the container has any published port. If the check fails, it says so and waits for Enter; don't start an agent until it passes. `sandbox verify` runs the check again at any time.
 
-Commit inside the sandbox, push from the host (see "Git and trackers"). One
-repo per sandbox.
+Commit inside the sandbox, push from the host (see "Git and trackers"). One repo per sandbox.
 
-The sandbox command always passes `--docker-path podman`. A plain
-`devcontainer up` uses whatever `docker` is on the host, which may be a rootful
-engine where root in the sandbox is root on the host. The sandbox check fails
-in that case. To use another engine, call the devcontainers CLI yourself and
-rely on the sandbox check.
+When `podman` is used, `sandbox` expects rootless Podman and `check-sandbox.sh` strictly enforces a user namespace (`uid_map`) and `vscode` workspace ownership. When `docker` is used (on Linux or Windows/WSL2, where `dockerd` typically runs rootful without user namespaces), `check-sandbox.sh` prints `info  Using docker does not enforce namespace check` if no user namespace is active, while still verifying that the container runs as the non-root `vscode` user and that the workspace is writable.
 
 ## What gives the isolation
-- The launcher runs Podman with `--userns=keep-id`, so `vscode` in the sandbox is
-  your host user and root in the sandbox isn't root on the host. The template
-  config has no `runArgs`; repeating that flag makes Podman refuse to start.
-- Only the workspace folder is mounted from the host (devcontainer default).
-- `~/.claude` is a named volume `claude-config`, shared by all your devcontainers
-  (one login). Claude can read other projects' transcripts stored there; use
-  `${devcontainerId}` in the volume name for per-project isolation. The volume
-  is per engine: moving from Docker to Podman starts with an empty one, so
-  you log in to Claude again.
-- `~/.config/gh` and `~/.config/glab-cli` are named volumes `gh-config` and
-  `glab-config`, also shared by all your devcontainers. Only these two, not all
-  of `~/.config`: git reads `~/.config/git/config`, so a shared `~/.config`
-  would let one sandbox change git's behaviour in all others.
-- `.devcontainer/` is bind-mounted read-only, so Claude can't loosen its own
-  container config. This mount is the only protection, so the sandbox check
-  verifies it. To change the config, edit it by hand on the host and run
-  `sandbox rebuild`.
+- Under Podman, the launcher passes `--userns=keep-id`, so `vscode` in the sandbox is your host user and root in the sandbox isn't root on the host. The template config has no `runArgs`; repeating that flag makes Podman refuse to start. Under Docker, `containerUser` and `remoteUser` keep commands running as the non-root `vscode` user.
+- Only the workspace folder is mounted from the host (devcontainer default), plus the explicit read-only Antigravity files below.
+- `~/.claude` is a named volume `claude-config`, shared by all your devcontainers on that engine (one login). Claude can read other projects' transcripts stored there; use `${devcontainerId}` in the volume name for per-project isolation. The volume is per engine: moving between Docker and Podman starts with an empty one, so you log in again.
+- `~/.gemini` is a named volume `gemini-config`, also shared by all your devcontainers on that engine for Antigravity credentials and sessions (log in once per engine). On top of it, `~/.gemini/GEMINI.md` and `~/.gemini/config/skills/` are bind-mounted **read-only** from your host. `sandbox agy` launches `agy --dangerously-skip-permissions` so Antigravity runs unrestricted inside the sandbox.
+- `~/.config/gh` and `~/.config/glab-cli` are named volumes `gh-config` and `glab-config`, also shared by all your devcontainers. Only these two, not all of `~/.config`: git reads `~/.config/git/config`, so a shared `~/.config` would let one sandbox change git's behaviour in all others.
+- `.devcontainer/` is bind-mounted read-only, so the agent can't loosen its own container config. This mount is the only protection, so the sandbox check verifies it. To change the config, edit it by hand on the host (or via `just draft` / `just merge-draft`) and run `sandbox rebuild`.
 
 ## Other launchers
 VS Code (Dev Containers extension) works, but forwards credentials by default
