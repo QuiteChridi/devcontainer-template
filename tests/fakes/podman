@@ -41,5 +41,13 @@ case "${1:-}" in
         shift 3
         exec "$@"
         ;;
+    rm)
+        [ "${2:-}" = -f ] && shift
+        shift
+        for id in "$@"; do
+            awk -v id="$id" '$1 != id' "$containers" > "$containers.new"
+            mv "$containers.new" "$containers"
+        done
+        ;;
     *) echo "fake $engine: unexpected $*" >&2; exit 125 ;;
 esac

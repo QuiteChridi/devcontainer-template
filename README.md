@@ -61,7 +61,7 @@ running on your host. To run the merge checks on any folder yourself, use
 ## Daily use (host)
     sandbox           # create or start the sandbox, then open zsh in it
     sandbox up        # create or start the sandbox and run the sandbox check
-    sandbox exec <cmd...>  # run a command in the running sandbox
+    sandbox exec <cmd...>  # run a command in the running sandbox (no check: sandbox up verified it)
     sandbox down      # stop and remove this repo's sandbox container(s)
     sandbox rebuild   # recreate the container, then open zsh in it
     sandbox verify    # start the sandbox and run the sandbox check
@@ -72,6 +72,8 @@ running on your host. To run the merge checks on any folder yourself, use
     sandbox check-config <dir>   # run the merge checks on a folder
 
 They work from anywhere inside a repo that has the template config. Pass `--engine podman|docker` before the subcommand (or set `SANDBOX_ENGINE=podman|docker`) to pick the container engine explicitly; otherwise `sandbox` uses `podman` if installed and falls back to `docker`.
+
+`sandbox up` and `sandbox verify` do the same work — create or start the sandbox, run the sandbox check, exit non-zero if it fails — and differ only in name: `up` for a suite's "make it ready" step, `verify` for the check. Together with `sandbox exec` and `sandbox down` they drive the sandbox without a terminal.
 
 A forward finds its container once, so restart it after `sandbox rebuild`. Two
 sandboxes serving the same port need different host ports

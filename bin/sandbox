@@ -8,6 +8,11 @@
 #                     the container engine: --engine, else SANDBOX_ENGINE, else
 #                     podman if installed, else docker
 #   sandbox           create or start the sandbox, then open zsh in it
+#   sandbox up        create or start the sandbox and run the sandbox check,
+#                     without opening a shell
+#   sandbox exec <cmd...>  run a command in the running sandbox (no check: up
+#                     verified it)
+#   sandbox down      stop and remove this repo's sandbox container(s)
 #   sandbox rebuild   remove the container, create it again, then open zsh in it
 #   sandbox verify    create or start the sandbox, then run the sandbox check
 #   sandbox update    merge the template config from GitHub main into this repo
@@ -422,10 +427,39 @@ class Sandbox:
         self.verify_new()
         self.open_shell()
 
-    def verify_command(self):
+    def up_command(self):
+        """Create or start the sandbox and run the sandbox check, without
+        opening a shell; exits non-zero when the check fails. This is the
+        "make it ready" step of the non-interactive lifecycle."""
         self.require_config()
         self.up()
         sys.exit(0 if self.verify() else 1)
+
+    def verify_command(self):
+        """The same work as `sandbox up`, under the name that says what it
+        proves."""
+        self.up_command()
+
+    def exec_command(self, command):
+        """Run <command> in the running container. It doesn't run the sandbox
+        check: the contract is "up verifies, exec runs", so a suite driving the
+        sandbox doesn't pay for the check on every call."""
+        self.require_config()
+        if not command:
+            die("usage: sandbox exec <command> [args...]")
+        container, problem = self.find_running_container()
+        if container is None:
+            die(f"{problem}.")
+        self.open_shell(command)
+
+    def down(self):
+        """Stop and remove this repo's containers, stopped ones included, the
+        way `docker compose down` does. Succeeds when there are none."""
+        rc, ids = self.containers("-a")
+        if rc != 0:
+            die(f"{self.engine} ps failed.")
+        if ids:
+            checked([self.engine, "rm", "-f"] + ids.split("\n"))
 
     def agent(self, command):
         """Run an agent's <command> in the sandbox. Checks every time, not only
@@ -786,12 +820,19 @@ def main(args):
     # Doesn't need the devcontainers CLI: it only talks to the container engine.
     if command == "forward":
         sandbox.forward(args[1:])
+    if command == "down":
+        sandbox.down()
+        sys.exit(0)
 
     if shutil.which("devcontainer") is None:
         die("the devcontainers CLI isn't installed. Install it with: npm install -g @devcontainers/cli")
 
     if command == "":
         sandbox.shell()
+    elif command == "up":
+        sandbox.up_command()
+    elif command == "exec":
+        sandbox.exec_command(args[1:])
     elif command == "rebuild":
         sandbox.rebuild()
     elif command == "verify":
@@ -805,8 +846,8 @@ def main(args):
     elif command in ("-h", "--help", "help"):
         print_help()
     else:
-        die(f"unknown command '{command}'. Usage: sandbox [--engine podman|docker] [rebuild|verify|update|"
-            "check-config <dir>|claude [args]|agy [args]|forward <port> [host-port]]")
+        die(f"unknown command '{command}'. Usage: sandbox [--engine podman|docker] [up|exec <cmd...>|down|"
+            "rebuild|verify|update|check-config <dir>|claude [args]|agy [args]|forward <port> [host-port]]")
 
 
 if __name__ == "__main__":
