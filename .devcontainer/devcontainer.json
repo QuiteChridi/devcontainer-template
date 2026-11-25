@@ -21,8 +21,6 @@
         // Host Antigravity global rules and skills (read-only).
         "source=${localEnv:HOME}/.gemini/GEMINI.md,target=/home/vscode/.gemini/GEMINI.md,type=bind,readonly",
         "source=${localEnv:HOME}/.gemini/config/skills,target=/home/vscode/.gemini/config/skills,type=bind,readonly",
-        // Turbo-default Antigravity config from the template (read-only, unrestricted inside sandbox).
-        "source=${localWorkspaceFolder}/.devcontainer/antigravity-config.json,target=/home/vscode/.gemini/config/config.json,type=bind,readonly",
         // Tracker CLI logins (gh, glab): named volumes shared by all devcontainers, so one login is enough
         "source=gh-config,target=/home/vscode/.config/gh,type=volume",
         "source=glab-config,target=/home/vscode/.config/glab-cli,type=volume",

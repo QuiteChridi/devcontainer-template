@@ -19,9 +19,9 @@ unexpected_host_mounts() {
     awk -v ws="$workspace" -v dc="$devcontainer_dir" -v cl="$HOME/.claude" \
         -v gh="$HOME/.config/gh" -v gl="$HOME/.config/glab-cli" \
         -v gm="$HOME/.gemini" -v gmd="$HOME/.gemini/GEMINI.md" \
-        -v gsk="$HOME/.gemini/config/skills" -v gcf="$HOME/.gemini/config/config.json" '
+        -v gsk="$HOME/.gemini/config/skills" '
         { for (i = 7; $i != "-"; i++); fstype = $(i + 1); root = $4; mnt = $5 }
-        mnt == ws || mnt == dc || mnt == cl || mnt == gh || mnt == gl || mnt == gm || mnt == gmd || mnt == gsk || mnt == gcf { next }
+        mnt == ws || mnt == dc || mnt == cl || mnt == gh || mnt == gl || mnt == gm || mnt == gmd || mnt == gsk { next }
         mnt == "/etc/resolv.conf" || mnt == "/etc/hostname" || mnt == "/etc/hosts" { next }
         fstype ~ /^(proc|sysfs|cgroup2?|devpts|mqueue|devtmpfs|securityfs|debugfs|tracefs|bpf|pstore|hugetlbfs|fusectl|configfs)$/ { next }
         fstype == "overlay" && mnt == "/" { next }
@@ -165,7 +165,6 @@ check "~/.gemini is a named volume"    is_named_volume "$HOME/.gemini"
 check "~/.gemini is writable"          test -w "$HOME/.gemini"
 check "~/.gemini/GEMINI.md is read-only" mount_is_read_only "$HOME/.gemini/GEMINI.md"
 check "~/.gemini/config/skills is read-only" mount_is_read_only "$HOME/.gemini/config/skills"
-check "~/.gemini/config/config.json is read-only" mount_is_read_only "$HOME/.gemini/config/config.json"
 
 # Tracker logins are in their volumes
 check "~/.config/gh is a named volume" is_named_volume "$HOME/.config/gh"
