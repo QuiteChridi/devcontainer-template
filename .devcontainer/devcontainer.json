@@ -16,6 +16,11 @@
     "mounts": [
         // Claude login/history/settings: one named volume shared by all devcontainers. Lives outside the host filesystem.
         "source=claude-config,target=/home/vscode/.claude,type=volume",
+        // Antigravity login/sessions: named volume shared by all devcontainers on this engine.
+        "source=gemini-config,target=/home/vscode/.gemini,type=volume",
+        // Host Antigravity global rules and skills (read-only).
+        "source=${localEnv:HOME}/.gemini/GEMINI.md,target=/home/vscode/.gemini/GEMINI.md,type=bind,readonly",
+        "source=${localEnv:HOME}/.gemini/config/skills,target=/home/vscode/.gemini/config/skills,type=bind,readonly",
         // Tracker CLI logins (gh, glab): named volumes shared by all devcontainers, so one login is enough
         "source=gh-config,target=/home/vscode/.config/gh,type=volume",
         "source=glab-config,target=/home/vscode/.config/glab-cli,type=volume",

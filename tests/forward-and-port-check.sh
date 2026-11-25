@@ -20,12 +20,13 @@ command -v ss >/dev/null || { echo "ss (iproute2) is needed for these tests."; e
 # SANDBOX_TEST skips the sandbox command's "not inside a container" guard.
 export SANDBOX_TEST=1
 
-# The fake podman knows one container, FAKE_ID (unset: not running). `exec`
+# The fake podman and docker know one container, FAKE_ID (unset: not running). `exec`
 # runs the command locally, as if in the container; FAKE_GONE=1 makes it fail
 # like podman does for a container that was removed.
 mkdir "$tmp/bin"
 cat > "$tmp/bin/podman" <<'EOF'
 #!/usr/bin/env bash
+[ -z "${FAKE_ENGINE_LOG:-}" ] || printf 'podman %s\n' "$*" >> "$FAKE_ENGINE_LOG"
 case "$1" in
     ps) [ -z "${FAKE_ID:-}" ] || echo "$FAKE_ID" ;;
     port) [ -z "${FAKE_PORTS:-}" ] || printf '%s\n' "$FAKE_PORTS" ;;
@@ -41,18 +42,38 @@ case "$1" in
     *) echo "fake podman: unexpected $*" >&2; exit 125 ;;
 esac
 EOF
+cat > "$tmp/bin/docker" <<'EOF'
+#!/usr/bin/env bash
+[ -z "${FAKE_ENGINE_LOG:-}" ] || printf 'docker %s\n' "$*" >> "$FAKE_ENGINE_LOG"
+case "$1" in
+    ps) [ -z "${FAKE_ID:-}" ] || echo "$FAKE_ID" ;;
+    port) [ -z "${FAKE_PORTS:-}" ] || printf '%s\n' "$FAKE_PORTS" ;;
+    exec)
+        [ "$2" = -i ] && [ "$3" = "$FAKE_ID" ] || { echo "fake docker: unexpected $*" >&2; exit 125; }
+        if [ "${FAKE_GONE:-}" = 1 ]; then
+            echo "Error: No such container: $3" >&2
+            exit 125
+        fi
+        shift 3
+        exec "$@"
+        ;;
+    *) echo "fake docker: unexpected $*" >&2; exit 125 ;;
+esac
+EOF
 # The fake devcontainers CLI: `up` does nothing, the in-sandbox check passes,
-# and `claude` only says it started.
+# and `claude` / `agy` only say they started.
 cat > "$tmp/bin/devcontainer" <<'EOF'
 #!/usr/bin/env bash
+[ -z "${FAKE_DC_LOG:-}" ] || printf '%s\n' "$*" >> "$FAKE_DC_LOG"
 case "$1 ${*: -1}" in
     "up "*) ;;
     "exec .devcontainer/check-sandbox.sh") echo "ok    in-sandbox check" ;;
     "exec claude") echo "claude started" ;;
+    "exec --dangerously-skip-permissions") echo "agy started" ;;
     *) echo "fake devcontainer: unexpected $*" >&2; exit 1 ;;
 esac
 EOF
-chmod +x "$tmp/bin/podman" "$tmp/bin/devcontainer"
+chmod +x "$tmp/bin/podman" "$tmp/bin/docker" "$tmp/bin/devcontainer"
 export PATH="$tmp/bin:$PATH"
 
 # The sandbox command needs a git repo with a template config.
@@ -202,7 +223,11 @@ done
 ln -s "$(command -v socat)" "$tmp/nopodman/socat"
 ln -s "$tmp/bin/podman" "$tmp/nosocat/podman"
 REFUSE_PATH="$tmp/nosocat" refuse "a host without socat is refused with an install hint" "socat isn't installed" 4387
-REFUSE_PATH="$tmp/nopodman" refuse "a host without podman is refused" "podman isn't installed" 4387
+# No container engine at all: only the exit code is checked, not the message.
+ok=no; rc=0
+timeout 5 env PATH="$tmp/nopodman" "$root/bin/sandbox" forward 4387 >"$tmp/out" 2>&1 || rc=$?
+[ "$rc" -ne 0 ] && [ "$rc" -ne 124 ] && ok=yes
+report "$ok" "a host without podman or docker refuses forward (non-zero exit)" "$tmp/out"
 
 # --- the host-side part of the sandbox check: no published ports ---
 
@@ -227,6 +252,120 @@ FAKE_PORTS="4387/tcp -> 0.0.0.0:4387" check fail "claude refuses with a publishe
 ok=yes
 grep -qF "claude started" "$tmp/out" && ok=no
 report "$ok" "claude doesn't start with a published port" "$tmp/out"
+
+FAKE_PORTS="" check pass "agy starts without published ports" agy "agy started"
+FAKE_PORTS="4387/tcp -> 0.0.0.0:4387" check fail "agy refuses with a published port" agy "4387/tcp -> 0.0.0.0:4387"
+ok=yes
+grep -qF "agy started" "$tmp/out" && ok=no
+report "$ok" "agy doesn't start with a published port" "$tmp/out"
+
+# --- engine selection (podman default, docker fallback, SANDBOX_ENGINE, --engine) ---
+
+mkdir "$tmp/dockeronly"
+for t in bash git socat wc tr sed grep mkdir; do
+    ln -s "$(command -v "$t")" "$tmp/dockeronly/$t"
+done
+ln -s "$tmp/bin/docker" "$tmp/dockeronly/docker"
+ln -s "$tmp/bin/devcontainer" "$tmp/dockeronly/devcontainer"
+
+: > "$tmp/dc.log"
+: > "$tmp/eng.log"
+ok=no
+if FAKE_PORTS="" FAKE_DC_LOG="$tmp/dc.log" FAKE_ENGINE_LOG="$tmp/eng.log" \
+        timeout 10 env PATH="$tmp/dockeronly" "$root/bin/sandbox" verify >"$tmp/out" 2>&1 \
+    && grep -qF -- "--docker-path docker" "$tmp/dc.log" \
+    && grep -qF -- "docker port" "$tmp/eng.log" \
+    && ! grep -qF -- "podman" "$tmp/eng.log"; then
+    ok=yes
+fi
+report "$ok" "sandbox falls back to docker when podman is absent" "$tmp/out"
+
+: > "$tmp/dc.log"
+: > "$tmp/eng.log"
+ok=no
+if SANDBOX_ENGINE=docker FAKE_PORTS="" FAKE_DC_LOG="$tmp/dc.log" FAKE_ENGINE_LOG="$tmp/eng.log" \
+        timeout 10 "$root/bin/sandbox" verify >"$tmp/out" 2>&1 \
+    && grep -qF -- "--docker-path docker" "$tmp/dc.log" \
+    && grep -qF -- "docker port" "$tmp/eng.log" \
+    && ! grep -qF -- "podman" "$tmp/eng.log"; then
+    ok=yes
+fi
+report "$ok" "SANDBOX_ENGINE=docker overrides podman" "$tmp/out"
+
+: > "$tmp/dc.log"
+: > "$tmp/eng.log"
+ok=no
+if FAKE_PORTS="" FAKE_DC_LOG="$tmp/dc.log" FAKE_ENGINE_LOG="$tmp/eng.log" \
+        timeout 10 "$root/bin/sandbox" --engine docker verify >"$tmp/out" 2>&1 \
+    && grep -qF -- "--docker-path docker" "$tmp/dc.log" \
+    && grep -qF -- "docker port" "$tmp/eng.log" \
+    && ! grep -qF -- "podman" "$tmp/eng.log"; then
+    ok=yes
+fi
+report "$ok" "--engine docker overrides podman" "$tmp/out"
+
+: > "$tmp/eng.log"
+start_server hello
+host="$(free_port)"
+FAKE_ENGINE_LOG="$tmp/eng.log" "$root/bin/sandbox" --engine docker forward "$server" "$host" >"$tmp/forward.out" 2>&1 &
+pids+=($!)
+ok=no
+if wait_listening "$host" \
+    && [ "$(timeout 5 socat -u "TCP:127.0.0.1:$host" - 2>&1)" = hello ] \
+    && grep -qF -- "docker exec" "$tmp/eng.log"; then
+    ok=yes
+fi
+report "$ok" "sandbox --engine docker forward uses docker exec" "$tmp/forward.out"
+
+ok=no
+if ! timeout 10 "$root/bin/sandbox" --engine bogus verify >"$tmp/out" 2>&1 \
+    && grep -qF "unsupported engine" "$tmp/out"; then
+    ok=yes
+fi
+report "$ok" "an unsupported --engine value is refused" "$tmp/out"
+
+# With both engines installed, the default is podman.
+: > "$tmp/dc.log"
+: > "$tmp/eng.log"
+ok=no
+if FAKE_PORTS="" FAKE_DC_LOG="$tmp/dc.log" FAKE_ENGINE_LOG="$tmp/eng.log" \
+        timeout 10 "$root/bin/sandbox" verify >"$tmp/out" 2>&1 \
+    && grep -qF -- "--docker-path podman" "$tmp/dc.log" \
+    && grep -qF -- "podman port" "$tmp/eng.log" \
+    && ! grep -qF -- "docker" "$tmp/eng.log"; then
+    ok=yes
+fi
+report "$ok" "podman is the default engine when podman and docker are both installed" "$tmp/out"
+
+ok=no
+if ! timeout 5 "$root/bin/sandbox" --engine >"$tmp/out" 2>&1 \
+    && grep -qF -- "--engine requires an argument" "$tmp/out"; then
+    ok=yes
+fi
+report "$ok" "--engine without an argument is refused" "$tmp/out"
+
+ok=no
+if ! SANDBOX_ENGINE=bogus timeout 10 "$root/bin/sandbox" verify >"$tmp/out" 2>&1 \
+    && grep -qF "unsupported engine" "$tmp/out"; then
+    ok=yes
+fi
+report "$ok" "SANDBOX_ENGINE with an unsupported value is refused" "$tmp/out"
+
+# The forward fails clearly instead of hanging under docker, too, when the
+# container is gone.
+: > "$tmp/eng.log"
+start_server hello
+host="$(free_port)"
+FAKE_GONE=1 FAKE_ENGINE_LOG="$tmp/eng.log" "$root/bin/sandbox" --engine docker forward "$server" "$host" >"$tmp/forward.out" 2>&1 &
+pids+=($!)
+ok=no
+if wait_listening "$host"; then
+    timeout 5 socat -u "TCP:127.0.0.1:$host" - >/dev/null 2>&1
+    [ $? -ne 124 ] && sleep 0.2 \
+        && grep -qF "couldn't reach the sandbox container" "$tmp/forward.out" \
+        && grep -qF -- "docker exec" "$tmp/eng.log" && ok=yes
+fi
+report "$ok" "a docker forward to a rebuilt sandbox reports it on the next connection" "$tmp/forward.out"
 
 [ "$failures" -eq 0 ] || { echo "$failures failed."; exit 1; }
 echo "All passed."

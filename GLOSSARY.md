@@ -5,7 +5,7 @@ A devcontainer template that confines a coding agent to the one repo it runs in,
 ## Language
 
 **Host**:
-The developer's machine that runs rootless Podman and owns the real filesystem and credentials.
+The developer's machine that runs rootless Podman or Docker (Linux or Windows/WSL2) and owns the real filesystem and credentials.
 _Avoid_: local, outside
 
 **Sandbox**:
@@ -21,7 +21,7 @@ The host-side tool that turns the template config into a running sandbox and ope
 _Avoid_: provider, runner, IDE
 
 **Sandbox command**:
-The host-installed `sandbox` script that drives the launcher with this template's safe defaults (always Podman) for whatever repo you're in. It isn't part of the template config; its source is `bin/sandbox` in the template repo, installed as a copy.
+The host-installed `sandbox` script that drives the launcher with this template's safe defaults (preferring Podman, falling back to Docker, or overridden via `--engine` / `SANDBOX_ENGINE`) for whatever repo you're in. It isn't part of the template config; its source is `bin/sandbox` in the template repo, installed as a copy.
 _Avoid_: launcher, alias, wrapper
 
 **Config draft**:

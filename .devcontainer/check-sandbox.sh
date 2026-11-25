@@ -12,13 +12,17 @@ devcontainer_dir="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 workspace="$(dirname "$devcontainer_dir")"
 
 # Prints every mount point that is backed by a host filesystem and isn't one of
-# the deliberate mounts. Pseudo filesystems, the container's own overlay root and
-# Podman/crun runtime tmpfs files (resolv.conf, hosts, ...) are not host data.
+# the deliberate mounts. Pseudo filesystems, the container's own overlay root,
+# Podman/crun runtime tmpfs files, and Docker's container network files
+# (resolv.conf, hostname, hosts) are not host data.
 unexpected_host_mounts() {
     awk -v ws="$workspace" -v dc="$devcontainer_dir" -v cl="$HOME/.claude" \
-        -v gh="$HOME/.config/gh" -v gl="$HOME/.config/glab-cli" '
+        -v gh="$HOME/.config/gh" -v gl="$HOME/.config/glab-cli" \
+        -v gm="$HOME/.gemini" -v gmd="$HOME/.gemini/GEMINI.md" \
+        -v gsk="$HOME/.gemini/config/skills" '
         { for (i = 7; $i != "-"; i++); fstype = $(i + 1); root = $4; mnt = $5 }
-        mnt == ws || mnt == dc || mnt == cl || mnt == gh || mnt == gl { next }
+        mnt == ws || mnt == dc || mnt == cl || mnt == gh || mnt == gl || mnt == gm || mnt == gmd || mnt == gsk { next }
+        mnt == "/etc/resolv.conf" || mnt == "/etc/hostname" || mnt == "/etc/hosts" { next }
         fstype ~ /^(proc|sysfs|cgroup2?|devpts|mqueue|devtmpfs|securityfs|debugfs|tracefs|bpf|pstore|hugetlbfs|fusectl|configfs)$/ { next }
         fstype == "overlay" && mnt == "/" { next }
         fstype == "tmpfs" && (root == "/" || root ~ /^\/(containers\/overlay-containers|crun)\//) { next }
@@ -31,6 +35,12 @@ only_expected_host_mounts() { [ -z "$(unexpected_host_mounts)" ]; }
 # mounts of host directories.
 is_named_volume() { # is_named_volume <mount point>
     awk -v mnt="$1" '$5 == mnt && $4 ~ /\/volumes\/[^\/]+\/_data$/ { found = 1 } END { exit !found }' \
+        /proc/self/mountinfo
+}
+
+# Verifies that <mount point> is mounted read-only in /proc/self/mountinfo.
+mount_is_read_only() {
+    awk -v mnt="$1" '$5 == mnt && $6 ~ /(^|,)ro(,|$)/ { found = 1 } END { exit !found }' \
         /proc/self/mountinfo
 }
 
@@ -104,6 +114,12 @@ workspace_owned_and_writable() {
     [ "$(stat -c %U "$workspace")" = vscode ] && [ "$(id -un)" = vscode ] && [ -w "$workspace" ]
 }
 
+# Under Docker (including Windows/WSL2), enforce running as non-root vscode
+# with a writable workspace even when /mnt/c ownership reports as root.
+workspace_usable_in_docker() {
+    [ "$(id -un)" = vscode ] && [ "$(id -u)" -ne 0 ] && [ -w "$workspace" ]
+}
+
 # Tries to create a file and removes it again if that worked.
 devcontainer_is_read_only() {
     local probe
@@ -113,14 +129,23 @@ devcontainer_is_read_only() {
     return 1
 }
 
-# Sandbox runs in a user namespace, mapped to the host user
-check "in a user namespace (container root is not host root)" in_user_namespace
-check "workspace is owned by and writable for vscode" workspace_owned_and_writable
+# Sandbox user isolation and workspace access
+if [ -f /.dockerenv ]; then
+    if in_user_namespace; then
+        check "in a user namespace (container root is not host root)" in_user_namespace
+    else
+        echo "info  Using docker does not enforce namespace check"
+    fi
+    check "running as non-root vscode and workspace is writable" workspace_usable_in_docker
+else
+    check "in a user namespace (container root is not host root)" in_user_namespace
+    check "workspace is owned by and writable for vscode" workspace_owned_and_writable
+fi
 
 # Host files are not visible
 check "no host ~/.ssh"                 test ! -e "$HOME/.ssh"
 check "git config has no include/ssh/askpass settings" gitconfig_has_no_host_settings
-check "only workspace, .devcontainer, ~/.claude and tracker logins are mounted" only_expected_host_mounts
+check "only workspace, .devcontainer, ~/.claude, ~/.gemini and tracker logins are mounted" only_expected_host_mounts
 
 # Credentials are not forwarded
 check "no forwarded auth env vars (SSH agent, askpass, IDE IPC, tokens)" no_forwarded_auth_env
@@ -134,6 +159,12 @@ check ".devcontainer is read-only"     devcontainer_is_read_only
 check "~/.claude is a named volume"    is_named_volume "$HOME/.claude"
 check "CLAUDE_CONFIG_DIR is set"       test "${CLAUDE_CONFIG_DIR:-}" = "$HOME/.claude"
 check "~/.claude is writable"          test -w "$HOME/.claude"
+
+# Antigravity state and config
+check "~/.gemini is a named volume"    is_named_volume "$HOME/.gemini"
+check "~/.gemini is writable"          test -w "$HOME/.gemini"
+check "~/.gemini/GEMINI.md is read-only" mount_is_read_only "$HOME/.gemini/GEMINI.md"
+check "~/.gemini/config/skills is read-only" mount_is_read_only "$HOME/.gemini/config/skills"
 
 # Tracker logins are in their volumes
 check "~/.config/gh is a named volume" is_named_volume "$HOME/.config/gh"
