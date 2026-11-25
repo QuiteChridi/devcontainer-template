@@ -1,0 +1,45 @@
+#!/usr/bin/env bash
+# Fake podman for the tests, and fake docker through tests/fakes/docker
+# ($FAKE_ENGINE names the engine; default podman). Containers live in
+# $FAKE_STATE/containers, one "<id> <workspace folder> <running|stopped>" per
+# line; the fake devcontainer writes them on `up`. Every call is logged to
+# $FAKE_LOG.
+set -u
+engine="${FAKE_ENGINE:-podman}"
+# One write per call, so concurrent calls (one per forwarded connection) don't interleave.
+printf -v line '\x1f%s' "$@"
+printf '%s%s\n' "$engine" "$line" >> "$FAKE_LOG"
+containers="$FAKE_STATE/containers"
+touch "$containers"
+case "${1:-}" in
+    ps)
+        [ -z "${FAKE_PS_RC:-}" ] || { echo "fake $engine: ps failed" >&2; exit "$FAKE_PS_RC"; }
+        shift
+        all=no folder=""
+        while [ $# -gt 0 ]; do
+            case "$1" in
+                -q) shift ;;
+                -a) all=yes; shift ;;
+                --filter) folder="${2#label=devcontainer.local_folder=}"; shift 2 ;;
+                *) echo "fake $engine: unexpected ps argument $1" >&2; exit 125 ;;
+            esac
+        done
+        awk -v ws="$folder" -v all="$all" \
+            '$2 == ws && (all == "yes" || $3 == "running") { print $1 }' "$containers"
+        ;;
+    port)
+        [ -z "${FAKE_PORT_RC:-}" ] || { echo "fake $engine: port failed" >&2; exit "$FAKE_PORT_RC"; }
+        [ -z "${FAKE_PORTS:-}" ] || printf '%s\n' "$FAKE_PORTS"
+        ;;
+    exec)
+        # Runs the command locally, as if in the container.
+        [ "${2:-}" = -i ] || { echo "fake $engine: unexpected $*" >&2; exit 125; }
+        if ! awk -v id="$3" '$1 == id && $3 == "running" { found = 1 } END { exit !found }' "$containers"; then
+            echo "Error: no container with name or ID \"$3\" found: no such container" >&2
+            exit 125
+        fi
+        shift 3
+        exec "$@"
+        ;;
+    *) echo "fake $engine: unexpected $*" >&2; exit 125 ;;
+esac

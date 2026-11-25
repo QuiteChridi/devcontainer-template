@@ -1,0 +1,45 @@
+#!/usr/bin/env bash
+# Fake devcontainers CLI for the tests. `up` creates the container for the fake
+# podman (in $FAKE_STATE) unless it exists, recreates it with
+# --remove-existing-container, and leaves it $FAKE_UP_STATUS (default
+# running). `exec` of the in-sandbox check
+# prints $FAKE_CHECK_OUTPUT and exits $FAKE_CHECK_RC; any other `exec` only says
+# what it ran. Every call is logged to $FAKE_LOG.
+set -u
+printf -v line '\x1f%s' "$@"
+printf 'devcontainer%s\n' "$line" >> "$FAKE_LOG"
+containers="$FAKE_STATE/containers"
+touch "$containers"
+cmd="${1:-}"
+[ $# -eq 0 ] || shift
+folder="" remove=no
+while [ $# -gt 0 ]; do
+    case "$1" in
+        --docker-path|--remote-env) shift 2 ;;
+        --workspace-folder) folder="$2"; shift 2 ;;
+        --remove-existing-container) remove=yes; shift ;;
+        *) break ;;
+    esac
+done
+case "$cmd" in
+    up)
+        status="${FAKE_UP_STATUS:-running}"
+        if [ "$remove" = no ] && awk -v ws="$folder" '$2 == ws { found = 1 } END { exit !found }' "$containers"; then
+            awk -v ws="$folder" -v st="$status" '$2 == ws { $3 = st } { print }' "$containers" > "$containers.new"
+        else
+            id="${FAKE_NEW_ID:-c0ffee}"
+            echo "fake devcontainer: created $id"
+            { awk -v ws="$folder" '$2 != ws' "$containers"; echo "$id $folder $status"; } > "$containers.new"
+        fi
+        mv "$containers.new" "$containers"
+        exit "${FAKE_UP_RC:-0}"
+        ;;
+    exec)
+        if [ "$*" = "python3 .devcontainer/check-sandbox.py" ]; then
+            printf '%s\n' "${FAKE_CHECK_OUTPUT-ok    in-sandbox check}"
+            exit "${FAKE_CHECK_RC:-0}"
+        fi
+        echo "fake devcontainer: ran $*"
+        ;;
+    *) echo "fake devcontainer: unexpected $cmd $*" >&2; exit 1 ;;
+esac

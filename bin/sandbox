@@ -1,517 +1,818 @@
-#!/usr/bin/env bash
+#!/usr/bin/env python3
 # Sandbox command: start the sandbox of the git repo you're in and open a shell.
 # Install it on the HOST with `just install` from the template repo. That copies
 # it to ~/.local/bin; it's never symlinked, so the sandbox can't change the
 # installed copy.
 #
 #   sandbox [--engine podman|docker] <command> ...
-#   (or set SANDBOX_ENGINE=podman|docker; defaults to podman, falling back to docker)
-#
+#                     the container engine: --engine, else SANDBOX_ENGINE, else
+#                     podman if installed, else docker
 #   sandbox           create or start the sandbox, then open zsh in it
-#   sandbox up        create or start the sandbox and run the sandbox check
-#   sandbox exec <cmd...>  run a command inside the running sandbox
-#   sandbox down      stop and remove this repo's sandbox container(s)
 #   sandbox rebuild   remove the container, create it again, then open zsh in it
 #   sandbox verify    create or start the sandbox, then run the sandbox check
 #   sandbox update    merge the template config from GitHub main into this repo
 #   sandbox check-config <dir>  run the merge checks on a template config
 #   sandbox claude [args]  create or start the sandbox, run the sandbox check,
 #                     then run claude in it (refuses if the check fails)
-#   sandbox agy [args]  create or start the sandbox, run the sandbox check,
-#                     then run agy --dangerously-skip-permissions in it (refuses if the check fails)
+#   sandbox agy [args]  the same for agy, run with --dangerously-skip-permissions
 #   sandbox forward <port> [host-port]  make <port> in the running sandbox
 #                     reachable on the host's 127.0.0.1:<host-port> (default
 #                     <port>) until Ctrl-C
 # Whenever a container is created, the sandbox check runs before the shell opens.
-set -euo pipefail
 
-die() { echo "sandbox: $*" >&2; exit 1; }
+import os
+import re
+import shutil
+import socket
+import stat
+import subprocess
+import sys
+import tempfile
 
-engine_arg=""
-while [ $# -gt 0 ]; do
-    case "$1" in
-        --engine)
-            [ $# -ge 2 ] || die "--engine requires an argument: podman or docker."
-            engine_arg="$2"
-            shift 2
-            ;;
-        --engine=*)
-            engine_arg="${1#--engine=}"
-            shift
-            ;;
-        *)
-            break
-            ;;
-    esac
-done
-if [ -n "$engine_arg" ]; then
-    case "$engine_arg" in
-        podman|docker) ;;
-        *) die "unsupported engine '$engine_arg'; use 'podman' or 'docker'." ;;
-    esac
-fi
-
-# The merge checks: refuse a template config that could run something on the
-# host or change after review. merge-draft, update and CI all run these.
-check_config() {
-    local dir="$1" found rc=0
-    [ -d "$dir" ] || { echo "sandbox: $dir isn't a directory." >&2; return 1; }
-    # A symlink would let the sandbox change a file's content after review.
-    found="$(cd "$dir" && find . ! -type f ! -type d)" \
-        || { echo "sandbox: couldn't read all of $dir." >&2; return 1; }
-    if [ -n "$found" ]; then
-        printf '%s\n' "$found" >&2
-        echo "sandbox: a template config may contain only regular files and directories." >&2
-        rc=1
-    fi
-    # The one devcontainer.json hook the launcher runs on the host.
-    refuse_matching "$dir" -F initializeCommand "contain initializeCommand, which runs on the host" || rc=1
-    # JSON can spell a key with \u escapes, which the check above wouldn't see.
-    refuse_matching "$dir" -E '\\u[0-9a-fA-F]{4}' "contain \\u escapes, which could hide initializeCommand" || rc=1
-    return $rc
-}
-
-# Usage: refuse_matching <dir> <-F|-E> <pattern> <reason>. Lists the files in
-# <dir> that match and fails if there are any. A read error fails too, so an
-# unreadable file can't slip past unchecked.
-refuse_matching() {
-    local dir="$1" mode="$2" pattern="$3" reason="$4" status=0
-    (cd "$dir" && grep -rl "$mode" -- "$pattern" .) >&2 || status=$?
-    case "$status" in
-        0) echo "sandbox: the files above $reason." >&2; return 1 ;;
-        1) return 0 ;;
-        *) echo "sandbox: couldn't read all of $dir." >&2; return 1 ;;
-    esac
-}
-
-# Only reads files, so unlike the other commands it runs anywhere, CI included.
-if [ "${1:-}" = check-config ]; then
-    [ $# -eq 2 ] || die "usage: sandbox check-config <dir>"
-    check_config "$2"
-    exit 0
-fi
-
-# SANDBOX_TEST=1 exists only for tests/, so they can run inside the sandbox.
-# The guard prevents mistakes; it isn't a security boundary.
-if [ "${SANDBOX_TEST:-}" != 1 ] && { [ -f /run/.containerenv ] || [ -f /.dockerenv ]; }; then
-    die "run this on the host, not inside a container."
-fi
-
-workspace="$(git rev-parse --show-toplevel 2>/dev/null)" || die "not inside a git repo."
-
-# Resolve the container engine: explicit --engine / SANDBOX_ENGINE first,
-# otherwise prefer podman and fall back to docker.
-engine=""
-resolve_engine() {
-    local requested="${engine_arg:-${SANDBOX_ENGINE:-}}"
-    if [ -n "$requested" ]; then
-        case "$requested" in
-            podman|docker) engine="$requested" ;;
-            *) die "unsupported engine '$requested'; use 'podman' or 'docker'." ;;
-        esac
-        command -v "$engine" >/dev/null || die "$engine isn't installed."
-    elif command -v podman >/dev/null; then
-        engine=podman
-    elif command -v docker >/dev/null; then
-        engine=docker
-    else
-        die "podman isn't installed (nor is docker)."
-    fi
-}
-
-# This repo's containers; pass -a to include stopped ones. The devcontainers
-# CLI labels its containers with the workspace folder.
-containers() {
-    "$engine" ps -q "$@" --filter "label=devcontainer.local_folder=$workspace"
-}
-
-# Sets $container to this repo's one running container. Fails with the reason
-# in $container_problem otherwise.
-find_running_container() {
-    local ids
-    container="" container_problem=""
-    if ! ids="$(containers)"; then
-        container_problem="$engine ps failed"
-    elif [ -z "$ids" ]; then
-        container_problem="this repo's sandbox isn't running; start it with 'sandbox' first"
-    elif [ "$(wc -l <<<"$ids")" -gt 1 ]; then
-        container_problem="several containers are running for $workspace: $(tr '\n' ' ' <<<"$ids")"
-    else
-        container="$ids"
-    fi
-    [ -n "$container" ]
-}
-
-# Per connection of a forward: a socat in the container connects stdin/stdout
-# to the sandbox port. Exported to the socat that runs it, since socat's own
-# quoting rules differ between versions; podman exits 125 when it couldn't
-# reach the container.
-forward_connection() {
-    local port="$SANDBOX_FORWARD_PORT" eng="${SANDBOX_FORWARD_ENGINE:-podman}" rc=0
-    "$eng" exec -i "$SANDBOX_FORWARD_ID" socat - "TCP:127.0.0.1:$port" || rc=$?
-    case "$rc" in
-        0) ;;
-        125) echo "sandbox: couldn't reach the sandbox container; if it was rebuilt or stopped, start it and run 'sandbox forward $port' again." >&2 ;;
-        *) echo "sandbox: the connection to port $port in the sandbox failed; is anything listening there?" >&2 ;;
-    esac
-}
-
-# Make <port> in the sandbox reachable on the host's 127.0.0.1:<host-port>
-# while this runs. Each connection goes through <engine> exec, so the sandbox
-# needs no published ports. Starts and changes nothing in the sandbox.
-forward() {
-    [ $# -ge 1 ] && [ $# -le 2 ] || die "usage: sandbox forward <port> [host-port]"
-    local port="$1" host_port="${2:-$1}" p
-    for p in "$port" "$host_port"; do
-        [[ $p =~ ^[0-9]{1,5}$ ]] && [ $((10#$p)) -ge 1 ] && [ $((10#$p)) -le 65535 ] \
-            || die "'$p' isn't a port; use a number from 1 to 65535."
-    done
-    port=$((10#$port)) host_port=$((10#$host_port))
-    resolve_engine
-    command -v socat >/dev/null \
-        || die "socat isn't installed on the host. Install it with your package manager, e.g. sudo dnf install socat"
-    find_running_container || die "$container_problem."
-    if (exec 3<>"/dev/tcp/127.0.0.1/$host_port") 2>/dev/null; then
-        die "127.0.0.1:$host_port is already in use; pick another host port: sandbox forward $port <host-port>"
-    fi
-    echo "Forwarding 127.0.0.1:$host_port -> sandbox:$port, Ctrl-C to stop"
-    export SANDBOX_FORWARD_ID="$container" SANDBOX_FORWARD_PORT="$port" SANDBOX_FORWARD_ENGINE="$engine"
-    export -f forward_connection
-    exec socat "TCP-LISTEN:$host_port,bind=127.0.0.1,reuseaddr,fork" EXEC:"bash -c forward_connection"
-}
-
-# Doesn't need the devcontainers CLI: it only talks to the container engine.
-if [ "${1:-}" = forward ]; then
-    shift
-    forward "$@"
-fi
-
-command -v devcontainer >/dev/null \
-    || die "the devcontainers CLI isn't installed. Install it with: npm install -g @devcontainers/cli"
-config="$workspace/.devcontainer"
-marker="$config/.template-version"
-template_url="git@github.com:QuiteChridi/devcontainer-template.git"
-
-require_config() {
-    [ -f "$config/devcontainer.json" ] || die "no .devcontainer/devcontainer.json in $workspace."
-}
-
-flags=()
-init_launcher() {
-    resolve_engine
-    flags=(--docker-path "$engine" --workspace-folder "$workspace")
-}
-
-# Ensure host paths referenced by Antigravity bind mounts exist so
-# devcontainer up doesn't fail on a fresh host.
-ensure_host_gemini_paths() {
-    [ -d "$HOME/.gemini/config/skills" ] || mkdir -p "$HOME/.gemini/config/skills"
-    [ -e "$HOME/.gemini/GEMINI.md" ] || [ -L "$HOME/.gemini/GEMINI.md" ] || : > "$HOME/.gemini/GEMINI.md"
-}
-
-has_container() {
-    [ -n "$(containers -a)" ]
-}
-
-# The sandbox check: the in-sandbox part, then the host-side part, which checks
-# what can't be seen from inside the container.
-verify() {
-    local rc=0
-    devcontainer exec "${flags[@]}" bash .devcontainer/check-sandbox.sh || rc=1
-    check_no_published_ports || rc=1
-    return $rc
-}
-
-# A forward is the only way in from the host, so no port may be published
-# (appPort, runArgs, or a launcher that adds them).
-check_no_published_ports() {
-    local problem ports
-    if ! find_running_container; then
-        problem="$container_problem"
-    elif ! ports="$("$engine" port "$container")"; then
-        problem="$engine port $container failed"
-    elif [ -n "$ports" ]; then
-        problem="$(sed 's/^/published port: /' <<<"$ports")"
-    else
-        echo "ok    no published ports (host side)"
-        return 0
-    fi
-    echo "FAIL  no published ports (host side)"
-    sed 's/^/      /' <<<"$problem"
-    return 1
-}
-
-# Run a command (default zsh) in the sandbox. Commits there are made as you:
-# pass only the identity git uses in this repo (repo-local and includeIf
-# settings count), never the rest of your config. Other ways into the container
-# don't get it.
-open_shell() {
-    local name email shell_flags=()
-    [ $# -gt 0 ] || set -- zsh
-    name="$(git -C "$workspace" config user.name || true)"
-    email="$(git -C "$workspace" config user.email || true)"
-    if [ -n "$name" ] && [ -n "$email" ]; then
-        shell_flags=(--remote-env "GIT_AUTHOR_NAME=$name" --remote-env "GIT_COMMITTER_NAME=$name"
-                     --remote-env "GIT_AUTHOR_EMAIL=$email" --remote-env "GIT_COMMITTER_EMAIL=$email")
-    else
-        echo "sandbox: git user.name or user.email isn't set on the host; commits in the sandbox will fail." >&2
-    fi
-    # The ${a[@]+...} form keeps an empty array from tripping set -u in bash < 4.4.
-    exec devcontainer exec "${flags[@]}" ${shell_flags[@]+"${shell_flags[@]}"} "$@"
-}
-
-# Run the sandbox check on a new container. A failure is reported, but the shell
-# still opens so you can look into it; don't start claude until the check passes.
-verify_new() {
-    if ! verify; then
-        echo >&2
-        echo "sandbox: THE SANDBOX CHECK FAILED. Don't start claude until it passes." >&2
-        read -r -p "Press Enter to open a shell anyway, Ctrl-C to stop. " _
-    fi
-}
-
-# Merge the template config from the tip of the template repo's main into this
-# repo's .devcontainer/. The marker records the template commit last applied,
-# which is the base of a three-way merge per file. Without a usable marker the
-# only offer is a full replace. Nothing is written before the result passes the
-# merge checks and you confirm the diff.
-update() {
-    local remote
-    for remote in $(git -C "$workspace" remote); do
-        case "$(git -C "$workspace" remote get-url "$remote")" in
-            # Released on GitHub, developed on GitLab.
-            *[:/]QuiteChridi/devcontainer-template|*[:/]QuiteChridi/devcontainer-template.git|\
-            *[:/]schmidiandchridi-group/devcontainer-template|*[:/]schmidiandchridi-group/devcontainer-template.git)
-                die "this is the template repo; change its template config with 'just draft' and 'just merge-draft'." ;;
-        esac
-    done
-    # A clean start makes the update one reviewable diff that git can undo.
-    if [ -n "$(git -C "$workspace" status --porcelain --untracked-files=all -- .devcontainer)" ]; then
-        git -C "$workspace" status --short --untracked-files=all -- .devcontainer >&2
-        die "commit or discard the changes to .devcontainer/ first."
-    fi
-
-    tmp="$(mktemp -d)"
-    trap 'rm -rf "$tmp"' EXIT
-    echo "Fetching $template_url ..."
-    git clone --quiet --filter=blob:none --no-checkout "$template_url" "$tmp/repo"
-    local head base=""
-    head="$(git -C "$tmp/repo" rev-parse HEAD)"
-    [ -f "$marker" ] && base="$(sed -n 's/^commit=//p' "$marker")"
-    if [ "$base" = "$head" ]; then
-        echo "The template config is up to date (template commit $head)."
-        exit 0
-    fi
-
-    # The "name" in devcontainer.json belongs to this repo, not the template:
-    # put this repo's into every template version, so no merge ever changes it.
-    # A new repo gets its folder name.
-    local name_line=""
-    [ -f "$config/devcontainer.json" ] && name_line="$(grep -m1 -E "$name_re" "$config/devcontainer.json" || true)"
-    export_config "$head" theirs
-    if [ -d "$config" ]; then
-        [ -z "$name_line" ] || set_name "$tmp/theirs" "$name_line" ""
-    else
-        set_name "$tmp/theirs" "" "$(basename "$workspace")"
-    fi
-    local conflicts=()
-    if [ ! -d "$config" ]; then
-        echo "No .devcontainer/ yet; installing the template config."
-        cp -R --preserve=mode "$tmp/theirs" "$tmp/result"
-    elif [ -n "$base" ] && git -C "$tmp/repo" cat-file -e "$base^{commit}" 2>/dev/null; then
-        echo "Merging template commit $base -> $head with your changes."
-        export_config "$base" base
-        [ -z "$name_line" ] || set_name "$tmp/base" "$name_line" ""
-        cp -R --preserve=mode "$config" "$tmp/result"
-        local path
-        while IFS= read -r path; do
-            merge_path "$path" || conflicts+=("$path")
-        done < <( (cd "$tmp/base" && find . -type f; cd "$tmp/theirs" && find . -type f) | sort -u)
-    else
-        if [ -n "$base" ]; then
-            echo "sandbox: base commit $base not found in the template repo; offering a full replace." >&2
-        else
-            echo "sandbox: .devcontainer/ has no $(basename "$marker"); offering a full replace." >&2
-        fi
-        cp -R --preserve=mode "$tmp/theirs" "$tmp/result"
-    fi
-    printf 'url=%s\ncommit=%s\n' "$template_url" "$head" > "$tmp/result/$(basename "$marker")"
-    # main is pushed to directly, not only through merge-draft, so check what lands here.
-    check_config "$tmp/result" || die "not updating: the merged template config fails the merge checks (template commit $head)."
-
-    mkdir -p "$tmp/empty"
-    local current="$config"
-    [ -d "$current" ] || current="$tmp/empty"
-    diff -ruN "$current" "$tmp/result" || true
-    echo
-    echo "Template commit: $head"
-    read -r -p "Write this to $config? [y/N] " answer
-    if [ "$answer" != y ]; then
-        echo "Not updated; nothing changed."
-        exit 0
-    fi
-    # Replace the contents, not the directory: a running sandbox's read-only
-    # mount is bound to this one.
-    mkdir -p "$config"
-    find "$config" -mindepth 1 -delete
-    cp -R --preserve=mode "$tmp/result/." "$config/"
-    if [ ${#conflicts[@]} -gt 0 ]; then
-        echo >&2
-        echo "sandbox: conflicts in these files; resolve them, then commit:" >&2
-        printf '  .devcontainer/%s\n' "${conflicts[@]#./}" >&2
-        echo "To undo the update: git checkout .devcontainer && git clean -fd .devcontainer" >&2
-        exit 1
-    fi
-    echo "Updated. Commit .devcontainer/, then run 'sandbox rebuild' for the sandbox to pick up the change."
-}
-
-# Extract the template config at a commit into $tmp/<name>.
-export_config() {
-    mkdir -p "$tmp/$2.tree"
-    git -C "$tmp/repo" archive "$1" .devcontainer | tar -x -C "$tmp/$2.tree"
-    mv "$tmp/$2.tree/.devcontainer" "$tmp/$2"
-}
-
+TEMPLATE_URL = "git@github.com:QuiteChridi/devcontainer-template.git"
+MARKER_NAME = ".template-version"
 # The top-level "name" line of devcontainer.json: the first line that sets a "name".
-name_re='^[[:space:]]*"name"[[:space:]]*:'
+SPACE = rb"[ \t\n\r\f\v]"
+NAME_RE = re.compile(rb"^" + SPACE + rb'*"name"' + SPACE + rb"*:")
+NAME_VALUE_RE = re.compile(rb'"name"' + SPACE + rb"*:" + SPACE + rb'*"[^"]*"')
+# The argument socat gives this script to handle one connection of a forward.
+FORWARD_CONNECTION = "_forward-connection"
+# What socat's EXEC address passes through unchanged on every socat version.
+SOCAT_SAFE = re.compile(r"[A-Za-z0-9/._+-]+")
+ENGINES = ("podman", "docker")
 
-# Replace the "name" line of <dir>/devcontainer.json with <line>, or, when
-# <line> is empty, only its value with <value>.
-set_name() {
-    local f="$1/devcontainer.json"
-    [ -f "$f" ] || return 0
-    # Through the environment, so awk doesn't interpret backslashes in them.
-    NAME_LINE="$2" NAME_VALUE="$3" awk -v re="$name_re" '
-        !done && $0 ~ re {
-            done = 1
-            if (ENVIRON["NAME_LINE"] != "") { print ENVIRON["NAME_LINE"]; next }
-            if (match($0, /"name"[[:space:]]*:[[:space:]]*"[^"]*"/)) {
-                print substr($0, 1, RSTART - 1) "\"name\": \"" ENVIRON["NAME_VALUE"] "\"" substr($0, RSTART + RLENGTH)
-                next
-            }
-        }
-        { print }' "$f" > "$f.new"
-    cat "$f.new" > "$f"
-    rm "$f.new"
-}
 
-is_exec() { if [ -x "$1" ]; then echo yes; else echo no; fi; }
+def err(text):
+    sys.stdout.flush()
+    sys.stderr.write(text + "\n")
+    sys.stderr.flush()
 
-# Merge one file into $tmp/result from base (last applied template) and theirs
-# (new template). Returns non-zero on a conflict, which leaves the local file or
-# one with conflict markers in place.
-merge_path() {
-    local b="$tmp/base/$1" t="$tmp/theirs/$1" l="$tmp/result/$1"
-    local label_b="template ${base:0:7}" label_t="template ${head:0:7}"
-    if [ ! -f "$t" ]; then
-        # Deleted in the template: follow unless you changed it.
-        [ -f "$l" ] || return 0
-        cmp -s "$b" "$l" && { rm "$l"; return 0; }
-        echo "sandbox: $1 was deleted in the template but you changed it; kept." >&2
-        return 1
-    fi
-    if [ ! -f "$l" ]; then
-        # Missing locally: take a new file, keep your deletion of an unchanged one.
-        if [ ! -f "$b" ]; then
-            mkdir -p "$(dirname "$l")"; cp -p "$t" "$l"; return 0
-        fi
-        cmp -s "$b" "$t" && return 0
-        echo "sandbox: you deleted $1 but the template changed it; restored the template's version." >&2
-        mkdir -p "$(dirname "$l")"; cp -p "$t" "$l"
-        return 1
-    fi
-    # Take the template's executable bit when it changed there.
-    if [ -f "$b" ] && [ "$(is_exec "$b")" != "$(is_exec "$t")" ]; then
-        if [ -x "$t" ]; then chmod +x "$l"; else chmod -x "$l"; fi
-    fi
-    cmp -s "$l" "$t" && return 0
-    local from="$b" rc=0
-    [ -f "$b" ] || from=/dev/null
-    git merge-file -L local -L "$label_b" -L "$label_t" "$l" "$from" "$t" || rc=$?
-    [ "$rc" -eq 0 ] && return 0
-    [ "$rc" -gt 0 ] && [ "$rc" -lt 128 ] || die "git merge-file failed on $1."
-    return 1
-}
 
-case "${1:-}" in
-    "")
-        require_config
-        init_launcher
-        ensure_host_gemini_paths
-        created=no
-        has_container || created=yes
-        devcontainer up "${flags[@]}"
-        [ "$created" = no ] || verify_new
-        open_shell
-        ;;
-    up)
-        require_config
-        init_launcher
-        ensure_host_gemini_paths
-        devcontainer up "${flags[@]}"
-        verify
-        ;;
-    exec)
-        require_config
-        init_launcher
-        shift
-        [ $# -ge 1 ] || die "usage: sandbox exec <command> [args...]"
-        find_running_container || die "$container_problem."
-        open_shell "$@"
-        ;;
-    down)
-        resolve_engine
-        ids="$(containers -a)" || die "$engine ps failed."
-        if [ -n "$ids" ]; then
-            # shellcheck disable=SC2086
-            "$engine" rm -f $ids >/dev/null
-        fi
-        ;;
-    rebuild)
-        require_config
-        init_launcher
-        ensure_host_gemini_paths
-        devcontainer up "${flags[@]}" --remove-existing-container
-        verify_new
-        open_shell
-        ;;
-    verify)
-        require_config
-        init_launcher
-        ensure_host_gemini_paths
-        devcontainer up "${flags[@]}"
-        verify
-        ;;
-    update)
-        update
-        ;;
-    claude)
-        # Check every time, not only on a new container: this is the path that
-        # starts claude, so it never does so in a sandbox that fails the check.
-        require_config
-        init_launcher
-        ensure_host_gemini_paths
-        devcontainer up "${flags[@]}" >/dev/null
-        out="$(verify 2>&1)" || { printf '%s\n' "$out" >&2; die "the sandbox check failed; not starting claude."; }
-        shift
-        open_shell claude "$@"
-        ;;
-    agy)
-        # Check every time, not only on a new container: this is the path that
-        # starts agy, so it never does so in a sandbox that fails the check.
-        require_config
-        init_launcher
-        ensure_host_gemini_paths
-        devcontainer up "${flags[@]}" >/dev/null
-        out="$(verify 2>&1)" || { printf '%s\n' "$out" >&2; die "the sandbox check failed; not starting agy."; }
-        shift
-        open_shell agy --dangerously-skip-permissions "$@"
-        ;;
-    -h|--help|help)
-        # The header comment, up to the first line that isn't one.
-        sed -n '2,/^[^#]/s/^# \{0,1\}//p' "$0"
-        ;;
-    *)
-        die "unknown command '$1'. Usage: sandbox [--engine podman|docker] [up|exec <cmd...>|down|rebuild|verify|update|check-config <dir>|claude [args]|agy [args]|forward <port> [host-port]]"
-        ;;
-esac
+def out(text=""):
+    sys.stdout.write(text + "\n")
+    sys.stdout.flush()
+
+
+def die(text):
+    err(f"sandbox: {text}")
+    sys.exit(1)
+
+
+def flush():
+    sys.stdout.flush()
+    sys.stderr.flush()
+
+
+def strip_newlines(data):
+    """Like the shell's $(...): the output without its trailing newlines."""
+    return os.fsdecode(data).rstrip("\n")
+
+
+def command_not_found(cmd, sink):
+    """Report that <cmd> doesn't exist, on stderr or in the <sink> list, and
+    return the shell's exit code for that, 127."""
+    message = f"sandbox: {cmd[0]}: command not found\n"
+    if sink is None:
+        sys.stderr.write(message)
+    else:
+        sink.append(message)
+    return 127
+
+
+def call(cmd, sink=None, stdout=None):
+    """Run <cmd>; returns its exit code. With a <sink> list, its output and
+    errors are collected there instead. A missing command exits 127."""
+    flush()
+    try:
+        if sink is None:
+            return subprocess.run(cmd, stdout=stdout).returncode
+        r = subprocess.run(cmd, stdout=subprocess.PIPE, stderr=subprocess.STDOUT)
+    except FileNotFoundError:
+        return command_not_found(cmd, sink)
+    sink.append(os.fsdecode(r.stdout))
+    return r.returncode
+
+
+def capture(cmd, sink=None, stderr=None, cwd=None):
+    """Run <cmd>; returns (exit code, stdout without trailing newlines). Its
+    errors go to <stderr>, or to the <sink> list when there is one."""
+    flush()
+    try:
+        r = subprocess.run(cmd, stdout=subprocess.PIPE, cwd=cwd,
+                           stderr=subprocess.PIPE if sink is not None else stderr)
+    except FileNotFoundError:
+        return command_not_found(cmd, sink), ""
+    if sink is not None:
+        sink.append(os.fsdecode(r.stderr))
+    return r.returncode, strip_newlines(r.stdout)
+
+
+def checked(cmd, **kwargs):
+    """Run <cmd>; on failure exit with its exit code, as `set -e` would."""
+    rc = call(cmd, **kwargs)
+    if rc != 0:
+        sys.exit(rc)
+
+
+def read_answer(prompt):
+    """Read one line from stdin like `read -r -p`: the prompt shows only on a
+    terminal, surrounding blanks are dropped, and end of input before a
+    newline exits 1. Reads byte by byte, so what follows the line stays on
+    stdin for the commands run after."""
+    if os.isatty(0):
+        sys.stderr.write(prompt)
+        sys.stderr.flush()
+    data = b""
+    while True:
+        c = os.read(0, 1)
+        if not c:
+            sys.exit(1)
+        if c == b"\n":
+            return os.fsdecode(data).strip(" \t")
+        data += c
+
+
+def check_config(directory):
+    """The merge checks: refuse a template config that could run something on
+    the host or change after review. merge-draft, update and CI all run these."""
+    if not os.path.isdir(directory):
+        err(f"sandbox: {directory} isn't a directory.")
+        return False
+    # A symlink would let the sandbox change a file's content after review.
+    special, files = [], []
+    try:
+        for path, entry in tree_entries(directory):
+            (files if entry.is_file(follow_symlinks=False) else special).append(path)
+    except OSError:
+        err(f"sandbox: couldn't read all of {directory}.")
+        return False
+    ok = True
+    if special:
+        err("\n".join(special))
+        err("sandbox: a template config may contain only regular files and directories.")
+        ok = False
+    # The one devcontainer.json hook the launcher runs on the host.
+    if not refuse_matching(directory, files, re.compile(rb"initializeCommand"),
+                           "contain initializeCommand, which runs on the host"):
+        ok = False
+    # JSON can spell a key with \u escapes, which the check above wouldn't see.
+    if not refuse_matching(directory, files, re.compile(rb"\\u[0-9a-fA-F]{4}"),
+                           "contain \\u escapes, which could hide initializeCommand"):
+        ok = False
+    return ok
+
+
+def tree_entries(directory, rel="."):
+    """Yield (./-relative path, os.DirEntry) for everything under
+    <directory>/<rel> that isn't a directory; directories are descended into.
+    Symlinks aren't followed."""
+    with os.scandir(os.path.join(directory, rel)) as entries:
+        for entry in entries:
+            path = f"{rel}/{entry.name}"
+            if entry.is_dir(follow_symlinks=False):
+                yield from tree_entries(directory, path)
+            else:
+                yield path, entry
+
+
+def regular_files(directory):
+    """The ./-relative paths of the regular files under <directory>, symlinks
+    left out."""
+    return [path for path, entry in tree_entries(directory) if entry.is_file(follow_symlinks=False)]
+
+
+def refuse_matching(directory, files, pattern, reason):
+    """List the <files> in <directory> that match <pattern> and fail if there
+    are any. A read error fails too, so an unreadable file can't slip past
+    unchecked."""
+    matched, unreadable = [], False
+    for path in files:
+        try:
+            with open(os.path.join(directory, path), "rb") as f:
+                data = f.read()
+        except OSError as e:
+            err(f"sandbox: {path}: {e.strerror}")
+            unreadable = True
+            continue
+        if pattern.search(data):
+            matched.append(path)
+    if matched:
+        err("\n".join(matched))
+    if unreadable:
+        err(f"sandbox: couldn't read all of {directory}.")
+        return False
+    if matched:
+        err(f"sandbox: the files above {reason}.")
+        return False
+    return True
+
+
+def forward_connection():
+    """Per connection of a forward, run by socat: a socat in the container
+    connects stdin/stdout to the sandbox port. The container and port come
+    through the environment, since socat's own quoting rules differ between
+    versions; the engine exits 125 when it couldn't reach the container."""
+    port = os.environ["SANDBOX_FORWARD_PORT"]
+    rc = call([os.environ["SANDBOX_FORWARD_ENGINE"], "exec", "-i", os.environ["SANDBOX_FORWARD_ID"], "socat", "-",
+               f"TCP:127.0.0.1:{port}"])
+    if rc == 125:
+        err("sandbox: couldn't reach the sandbox container; if it was rebuilt or stopped, "
+            f"start it and run 'sandbox forward {port}' again.")
+    elif rc != 0:
+        err(f"sandbox: the connection to port {port} in the sandbox failed; "
+            "is anything listening there?")
+
+
+def refuse_unsupported_engine(engine):
+    if engine not in ENGINES:
+        die(f"unsupported engine '{engine}'; use 'podman' or 'docker'.")
+
+
+def resolve_engine(requested):
+    """The container engine to use: <requested> (from --engine or
+    SANDBOX_ENGINE) if set, else podman if installed, else docker."""
+    if requested:
+        refuse_unsupported_engine(requested)
+        if shutil.which(requested) is None:
+            die(f"{requested} isn't installed.")
+        return requested
+    for engine in ENGINES:
+        if shutil.which(engine) is not None:
+            return engine
+    die("neither podman nor docker is installed.")
+
+
+def ensure_host_gemini_paths(home):
+    """Create the host files the Antigravity bind mounts need, so `devcontainer
+    up` doesn't fail on a host that never ran Antigravity."""
+    gemini = os.path.join(home, ".gemini")
+    os.makedirs(os.path.join(gemini, "config", "skills"), exist_ok=True)
+    rules = os.path.join(gemini, "GEMINI.md")
+    if not os.path.lexists(rules):
+        open(rules, "a").close()
+
+
+class Sandbox:
+    """The commands that work on the sandbox of the git repo at <workspace>.
+    <requested_engine> is the container engine asked for, "" for the default."""
+
+    def __init__(self, workspace, requested_engine=""):
+        self.workspace = workspace
+        self.requested_engine = requested_engine
+        self._engine = None
+        self.config = os.path.join(workspace, ".devcontainer")
+        self.marker = os.path.join(self.config, MARKER_NAME)
+
+    @property
+    def engine(self):
+        """The container engine, found on first use: commands that need none
+        work without one."""
+        if self._engine is None:
+            self._engine = resolve_engine(self.requested_engine)
+        return self._engine
+
+    @property
+    def flags(self):
+        return ["--docker-path", self.engine, "--workspace-folder", self.workspace]
+
+    def containers(self, *extra, sink=None):
+        """This repo's containers; pass -a to include stopped ones. The
+        devcontainers CLI labels its containers with the workspace folder."""
+        return capture([self.engine, "ps", "-q"] + list(extra)
+                       + ["--filter", f"label=devcontainer.local_folder={self.workspace}"], sink=sink)
+
+    def find_running_container(self, sink=None):
+        """This repo's one running container, as (id, None), or (None, the
+        reason) when there isn't exactly one."""
+        rc, ids = self.containers(sink=sink)
+        if rc != 0:
+            return None, f"{self.engine} ps failed"
+        if not ids:
+            return None, "this repo's sandbox isn't running; start it with 'sandbox' first"
+        lines = ids.split("\n")
+        if len(lines) > 1:
+            return None, (f"several containers are running for {self.workspace}: "
+                          + "".join(line + " " for line in lines))
+        return ids, None
+
+    def forward(self, args):
+        """Make <port> in the sandbox reachable on the host's
+        127.0.0.1:<host-port> while this runs. Each connection goes through
+        <engine> exec, so the sandbox needs no published ports. Starts and
+        changes nothing in the sandbox."""
+        if not 1 <= len(args) <= 2:
+            die("usage: sandbox forward <port> [host-port]")
+        port, host_port = args[0], args[1] if len(args) == 2 else args[0]
+        for p in (port, host_port):
+            if not (re.fullmatch(r"[0-9]{1,5}", p) and 1 <= int(p) <= 65535):
+                die(f"'{p}' isn't a port; use a number from 1 to 65535.")
+        port, host_port = str(int(port)), str(int(host_port))
+        if shutil.which("socat") is None:
+            die("socat isn't installed on the host. Install it with your package manager, "
+                "e.g. sudo dnf install socat")
+        container, problem = self.find_running_container()
+        if container is None:
+            die(f"{problem}.")
+        try:
+            socket.create_connection(("127.0.0.1", int(host_port)), timeout=5).close()
+        except OSError:
+            pass
+        else:
+            die(f"127.0.0.1:{host_port} is already in use; pick another host port: "
+                f"sandbox forward {port} <host-port>")
+        handler = [sys.executable, os.path.realpath(__file__)]
+        for part in handler:
+            if not SOCAT_SAFE.fullmatch(part):
+                die(f"can't forward: socat can't run {part}; its path may contain only letters, "
+                    "digits and /._+-")
+        out(f"Forwarding 127.0.0.1:{host_port} -> sandbox:{port}, Ctrl-C to stop")
+        env = dict(os.environ, SANDBOX_FORWARD_ID=container, SANDBOX_FORWARD_PORT=port,
+                   SANDBOX_FORWARD_ENGINE=self.engine)
+        flush()
+        os.execvpe("socat", ["socat", f"TCP-LISTEN:{host_port},bind=127.0.0.1,reuseaddr,fork",
+                             "EXEC:" + " ".join(handler + [FORWARD_CONNECTION])], env)
+
+    def require_config(self):
+        if not os.path.isfile(os.path.join(self.config, "devcontainer.json")):
+            die(f"no .devcontainer/devcontainer.json in {self.workspace}.")
+        # The sandbox check was renamed with its port to Python; older template
+        # configs have only check-sandbox.sh.
+        if not os.path.isfile(os.path.join(self.config, "check-sandbox.py")):
+            die("this template config has no .devcontainer/check-sandbox.py; "
+                "it predates the Python sandbox check. Run 'sandbox update'.")
+
+    def has_container(self):
+        return self.containers("-a")[1] != ""
+
+    def up(self, *extra, **kwargs):
+        cmd = ["devcontainer", "up"] + self.flags + list(extra)
+        ensure_host_gemini_paths(os.path.expanduser("~"))
+        checked(cmd, **kwargs)
+
+    def verify(self, sink=None):
+        """The sandbox check: the in-sandbox part, then the host-side part,
+        which checks what can't be seen from inside the container. With a
+        <sink> list, the output is collected there."""
+        ok = call(["devcontainer", "exec"] + self.flags + ["python3", ".devcontainer/check-sandbox.py"],
+                  sink=sink) == 0
+        return self.check_no_published_ports(sink) and ok
+
+    def check_no_published_ports(self, sink=None):
+        """A forward is the only way in from the host, so no port may be
+        published (appPort, runArgs, or a launcher that adds them)."""
+        def say(text):
+            if sink is None:
+                out(text)
+            else:
+                sink.append(text + "\n")
+        container, problem = self.find_running_container(sink)
+        if container is not None:
+            rc, ports = capture([self.engine, "port", container], sink=sink)
+            if rc != 0:
+                problem = f"{self.engine} port {container} failed"
+            elif ports:
+                problem = "\n".join(f"published port: {p}" for p in ports.split("\n"))
+            else:
+                say("ok    no published ports (host side)")
+                return True
+        say("FAIL  no published ports (host side)")
+        for line in problem.split("\n"):
+            say(f"      {line}")
+        return False
+
+    def open_shell(self, command=None):
+        """Run a command (default zsh) in the sandbox. Commits there are made
+        as you: pass only the identity git uses in this repo (repo-local and
+        includeIf settings count), never the rest of your config. Other ways
+        into the container don't get it."""
+        command = command or ["zsh"]
+        name = capture(["git", "-C", self.workspace, "config", "user.name"])[1]
+        email = capture(["git", "-C", self.workspace, "config", "user.email"])[1]
+        shell_flags = []
+        if name and email:
+            for var, value in [("GIT_AUTHOR_NAME", name), ("GIT_COMMITTER_NAME", name),
+                               ("GIT_AUTHOR_EMAIL", email), ("GIT_COMMITTER_EMAIL", email)]:
+                shell_flags += ["--remote-env", f"{var}={value}"]
+        else:
+            err("sandbox: git user.name or user.email isn't set on the host; "
+                "commits in the sandbox will fail.")
+        flush()
+        os.execvp("devcontainer", ["devcontainer", "exec"] + self.flags + shell_flags + command)
+
+    def verify_new(self):
+        """Run the sandbox check on a new container. A failure is reported, but
+        the shell still opens so you can look into it; don't start an agent
+        until the check passes."""
+        if not self.verify():
+            err("")
+            err("sandbox: THE SANDBOX CHECK FAILED. Don't start an agent until it passes.")
+            read_answer("Press Enter to open a shell anyway, Ctrl-C to stop. ")
+
+    def shell(self):
+        self.require_config()
+        created = not self.has_container()
+        self.up()
+        if created:
+            self.verify_new()
+        self.open_shell()
+
+    def rebuild(self):
+        self.require_config()
+        self.up("--remove-existing-container")
+        self.verify_new()
+        self.open_shell()
+
+    def verify_command(self):
+        self.require_config()
+        self.up()
+        sys.exit(0 if self.verify() else 1)
+
+    def agent(self, command):
+        """Run an agent's <command> in the sandbox. Checks every time, not only
+        on a new container: this is the path that starts an agent, so it never
+        does so in a sandbox that fails the check."""
+        self.require_config()
+        self.up(stdout=subprocess.DEVNULL)
+        sink = []
+        if not self.verify(sink):
+            err("".join(sink).rstrip("\n"))
+            die(f"the sandbox check failed; not starting {command[0]}.")
+        self.open_shell(command)
+
+    def update(self):
+        tmp = tempfile.mkdtemp()
+        try:
+            Update(self, tmp).run()
+        finally:
+            shutil.rmtree(tmp, ignore_errors=True)
+
+
+class Update:
+    """Merge the template config from the tip of the template repo's main into
+    this repo's .devcontainer/. The marker records the template commit last
+    applied, which is the base of a three-way merge per file. Without a usable
+    marker the only offer is a full replace. Nothing is written before the
+    result passes the merge checks and you confirm the diff."""
+
+    def __init__(self, sandbox, tmp):
+        self.workspace = sandbox.workspace
+        self.config = sandbox.config
+        self.marker = sandbox.marker
+        self.tmp = tmp
+        self.repo = os.path.join(tmp, "repo")
+        self.base = ""
+        self.head = ""
+
+    def git(self, *args):
+        return capture(["git", "-C", self.workspace] + list(args))
+
+    def run(self):
+        self.refuse_template_repo()
+        self.refuse_local_changes()
+        out(f"Fetching {TEMPLATE_URL} ...")
+        checked(["git", "clone", "--quiet", "--filter=blob:none", "--no-checkout", TEMPLATE_URL, self.repo])
+        rc, self.head = capture(["git", "-C", self.repo, "rev-parse", "HEAD"])
+        if rc != 0:
+            sys.exit(rc)
+        self.base = self.read_marker()
+        if self.base == self.head:
+            out(f"The template config is up to date (template commit {self.head}).")
+            sys.exit(0)
+        result, conflicts = self.build_result()
+        self.confirm(result)
+        self.write(result, conflicts)
+
+    def refuse_local_changes(self):
+        """A clean start makes the update one reviewable diff that git can undo."""
+        status = self.git("status", "--porcelain", "--untracked-files=all", "--", ".devcontainer")[1]
+        if status:
+            call(["git", "-C", self.workspace, "status", "--short", "--untracked-files=all", "--",
+                  ".devcontainer"], stdout=sys.stderr)
+            die("commit or discard the changes to .devcontainer/ first.")
+
+    def read_marker(self):
+        """The template commit the marker records, or "" without a marker."""
+        if not os.path.isfile(self.marker):
+            return ""
+        with open(self.marker, "rb") as f:
+            lines = f.read().split(b"\n")
+        return os.fsdecode(b"\n".join(line[len(b"commit="):] for line in lines if line.startswith(b"commit=")))
+
+    def build_result(self):
+        """Build the updated template config in <tmp>/result, marker included,
+        and check it. Returns (its path, the ./-relative paths that conflict)."""
+        # The "name" in devcontainer.json belongs to this repo, not the template:
+        # put this repo's into every template version, so no merge ever changes
+        # it. A new repo gets its folder name.
+        name_line = self.local_name_line()
+        theirs = self.export_config(self.head, "theirs")
+        if os.path.isdir(self.config):
+            if name_line:
+                set_name_line(theirs, name_line)
+        else:
+            set_name_value(theirs, os.fsencode(os.path.basename(self.workspace)))
+        result = os.path.join(self.tmp, "result")
+        conflicts = []
+        if not os.path.isdir(self.config):
+            out("No .devcontainer/ yet; installing the template config.")
+            copy_tree(theirs, result)
+        elif self.base and call(["git", "-C", self.repo, "cat-file", "-e", self.base + "^{commit}"],
+                                sink=[]) == 0:
+            out(f"Merging template commit {self.base} -> {self.head} with your changes.")
+            base_dir = self.export_config(self.base, "base")
+            if name_line:
+                set_name_line(base_dir, name_line)
+            copy_tree(self.config, result)
+            paths = sorted(set(regular_files(base_dir) + regular_files(theirs)))
+            for path in paths:
+                if not self.merge_path(path, base_dir, theirs, result):
+                    conflicts.append(path)
+        else:
+            if self.base:
+                err(f"sandbox: base commit {self.base} not found in the template repo; "
+                    "offering a full replace.")
+            else:
+                err(f"sandbox: .devcontainer/ has no {MARKER_NAME}; offering a full replace.")
+            copy_tree(theirs, result)
+        with open(os.path.join(result, MARKER_NAME), "w") as f:
+            f.write(f"url={TEMPLATE_URL}\ncommit={self.head}\n")
+        # main is pushed to directly, not only through merge-draft, so check what lands here.
+        if not check_config(result):
+            die("not updating: the merged template config fails the merge checks "
+                f"(template commit {self.head}).")
+        return result, conflicts
+
+    def confirm(self, result):
+        """Show the diff from .devcontainer/ to <result>; exit unless you answer y."""
+        empty = os.path.join(self.tmp, "empty")
+        os.makedirs(empty, exist_ok=True)
+        current = self.config if os.path.isdir(self.config) else empty
+        call(["diff", "-ruN", current, result])
+        out()
+        out(f"Template commit: {self.head}")
+        answer = read_answer(f"Write this to {self.config}? [y/N] ")
+        if answer != "y":
+            out("Not updated; nothing changed.")
+            sys.exit(0)
+
+    def write(self, result, conflicts):
+        """Make .devcontainer/ a copy of <result>, then report the <conflicts>."""
+        # Replace the contents, not the directory: a running sandbox's read-only
+        # mount is bound to this one.
+        os.makedirs(self.config, exist_ok=True)
+        empty_dir(self.config)
+        copy_tree(result, self.config)
+        if conflicts:
+            err("")
+            err("sandbox: conflicts in these files; resolve them, then commit:")
+            for path in conflicts:
+                err(f"  .devcontainer/{path[2:]}")
+            err("To undo the update: git checkout .devcontainer && git clean -fd .devcontainer")
+            sys.exit(1)
+        out("Updated. Commit .devcontainer/, then run 'sandbox rebuild' for the sandbox to pick up the change.")
+
+    def refuse_template_repo(self):
+        rc, remotes = self.git("remote")
+        for remote in remotes.split():
+            url = self.git("remote", "get-url", remote)[1]
+            # Released on GitHub, developed on GitLab.
+            if re.fullmatch(r".*[:/](QuiteChridi|schmidiandchridi-group)/devcontainer-template(\.git)?",
+                            url, re.DOTALL):
+                die("this is the template repo; change its template config with "
+                    "'just draft' and 'just merge-draft'.")
+
+    def local_name_line(self):
+        """The "name" line of this repo's devcontainer.json, or b"" without one."""
+        path = os.path.join(self.config, "devcontainer.json")
+        if not os.path.isfile(path):
+            return b""
+        with open(path, "rb") as f:
+            for line in f.read().split(b"\n"):
+                if NAME_RE.search(line):
+                    return line
+        return b""
+
+    def export_config(self, commit, name):
+        """Extract the template config at <commit> into <tmp>/<name>."""
+        tree = os.path.join(self.tmp, f"{name}.tree")
+        os.makedirs(tree, exist_ok=True)
+        flush()
+        archive = subprocess.Popen(["git", "-C", self.repo, "archive", commit, ".devcontainer"],
+                                   stdout=subprocess.PIPE)
+        tar_rc = subprocess.run(["tar", "-x", "-C", tree], stdin=archive.stdout).returncode
+        archive.stdout.close()
+        archive_rc = archive.wait()
+        if archive_rc != 0 or tar_rc != 0:
+            sys.exit(tar_rc or archive_rc)
+        target = os.path.join(self.tmp, name)
+        os.rename(os.path.join(tree, ".devcontainer"), target)
+        return target
+
+    def merge_path(self, path, base_dir, theirs, result):
+        """Merge one file into <result> from <base_dir> (last applied template)
+        and <theirs> (new template). Returns False on a conflict, which leaves
+        the local file or one with conflict markers in place."""
+        base_file, their_file, local_file = (os.path.join(d, path) for d in (base_dir, theirs, result))
+        if not os.path.isfile(their_file):
+            # Deleted in the template: follow unless you changed it.
+            if not os.path.isfile(local_file):
+                return True
+            if same_content(base_file, local_file):
+                os.unlink(local_file)
+                return True
+            err(f"sandbox: {path} was deleted in the template but you changed it; kept.")
+            return False
+        if not os.path.isfile(local_file):
+            # Missing locally: take a new file, keep your deletion of an unchanged one.
+            if not os.path.isfile(base_file):
+                copy_file(their_file, local_file)
+                return True
+            if same_content(base_file, their_file):
+                return True
+            err(f"sandbox: you deleted {path} but the template changed it; "
+                "restored the template's version.")
+            copy_file(their_file, local_file)
+            return False
+        # Take the template's executable bit when it changed there.
+        if os.path.isfile(base_file) and is_exec(base_file) != is_exec(their_file):
+            set_exec(local_file, is_exec(their_file))
+        if same_content(local_file, their_file):
+            return True
+        source = base_file if os.path.isfile(base_file) else os.devnull
+        rc = call(["git", "merge-file", "-L", "local", "-L", f"template {self.base[:7]}",
+                   "-L", f"template {self.head[:7]}", local_file, source, their_file])
+        if rc == 0:
+            return True
+        if not 0 < rc < 128:
+            die(f"git merge-file failed on {path}.")
+        return False
+
+
+def set_name_line(directory, line):
+    """Replace the "name" line of <directory>/devcontainer.json with <line>."""
+    edit_name_line(directory, lambda current: line)
+
+
+def set_name_value(directory, value):
+    """Set the value on the "name" line of <directory>/devcontainer.json to
+    <value>, keeping the rest of the line."""
+    def edit(current):
+        m = NAME_VALUE_RE.search(current)
+        if not m:
+            return current
+        return current[:m.start()] + b'"name": "' + value + b'"' + current[m.end():]
+    edit_name_line(directory, edit)
+
+
+def edit_name_line(directory, edit):
+    """Replace the "name" line of <directory>/devcontainer.json, when both
+    exist, with what <edit> returns for it."""
+    path = os.path.join(directory, "devcontainer.json")
+    if not os.path.isfile(path):
+        return
+    with open(path, "rb") as f:
+        data = f.read()
+    lines = data.split(b"\n")
+    if data.endswith(b"\n") or not data:
+        lines.pop()
+    for i, current in enumerate(lines):
+        if NAME_RE.search(current):
+            lines[i] = edit(current)
+            break
+    # Write in place, so the file keeps its mode.
+    with open(path, "wb") as f:
+        f.write(b"".join(line + b"\n" for line in lines))
+
+
+def copy_tree(source, target):
+    """Copy <source> to <target>, symlinks as symlinks. Like
+    `cp -R --preserve=mode,timestamps`, but it also copies the other extended
+    attributes, such as SELinux labels."""
+    shutil.copytree(source, target, symlinks=True, dirs_exist_ok=True)
+
+
+def empty_dir(path):
+    """Remove everything in <path>, but not <path> itself."""
+    for entry in os.scandir(path):
+        if entry.is_dir(follow_symlinks=False):
+            shutil.rmtree(entry.path)
+        else:
+            os.unlink(entry.path)
+
+
+def copy_file(source, target):
+    """Like mkdir -p and cp -p, but without the owner and with the extended
+    attributes: a failure is reported, not fatal."""
+    try:
+        os.makedirs(os.path.dirname(target), exist_ok=True)
+        shutil.copy2(source, target)
+    except OSError as e:
+        err(f"sandbox: {e}")
+
+
+def same_content(a, b):
+    """Like cmp -s: False when either can't be read."""
+    try:
+        with open(a, "rb") as fa, open(b, "rb") as fb:
+            return fa.read() == fb.read()
+    except OSError:
+        return False
+
+
+def is_exec(path):
+    return os.access(path, os.X_OK)
+
+
+def set_exec(path, executable):
+    """Like chmod +x or chmod -x: the umask's bits are left alone."""
+    umask = os.umask(0)
+    os.umask(umask)
+    bits = 0o111 & ~umask
+    mode = stat.S_IMODE(os.stat(path).st_mode)
+    os.chmod(path, mode | bits if executable else mode & ~bits)
+
+
+def print_help():
+    """Print the header comment, up to the first line that isn't one."""
+    with open(__file__) as f:
+        lines = f.read().split("\n")[1:]
+    for line in lines:
+        if not line.startswith("#"):
+            break
+        out(line[2:] if line.startswith("# ") else line[1:])
+
+
+def parse_engine(args):
+    """Split a leading --engine <name> or --engine=<name> off <args>; returns
+    (the engine asked for or "", the rest)."""
+    engine = ""
+    while args:
+        if args[0] == "--engine":
+            if len(args) < 2:
+                die("--engine requires an argument: podman or docker.")
+            engine, args = args[1], args[2:]
+        elif args[0].startswith("--engine="):
+            engine, args = args[0][len("--engine="):], args[1:]
+        else:
+            break
+        refuse_unsupported_engine(engine)
+    return engine, args
+
+
+def main(args):
+    if args[:1] == [FORWARD_CONNECTION]:
+        forward_connection()
+        return
+
+    engine, args = parse_engine(args)
+    command = args[0] if args else ""
+    # Only reads files, so unlike the other commands it runs anywhere, CI included.
+    if command == "check-config":
+        if len(args) != 2:
+            die("usage: sandbox check-config <dir>")
+        sys.exit(0 if check_config(args[1]) else 1)
+
+    # SANDBOX_TEST=1 exists only for tests/, so they can run inside the sandbox.
+    # The guard prevents mistakes; it isn't a security boundary.
+    if os.environ.get("SANDBOX_TEST") != "1" and (
+            os.path.isfile("/run/.containerenv") or os.path.isfile("/.dockerenv")):
+        die("run this on the host, not inside a container.")
+
+    rc, workspace = capture(["git", "rev-parse", "--show-toplevel"], stderr=subprocess.DEVNULL)
+    if rc != 0:
+        die("not inside a git repo.")
+    sandbox = Sandbox(workspace, engine or os.environ.get("SANDBOX_ENGINE", ""))
+
+    # Doesn't need the devcontainers CLI: it only talks to the container engine.
+    if command == "forward":
+        sandbox.forward(args[1:])
+
+    if shutil.which("devcontainer") is None:
+        die("the devcontainers CLI isn't installed. Install it with: npm install -g @devcontainers/cli")
+
+    if command == "":
+        sandbox.shell()
+    elif command == "rebuild":
+        sandbox.rebuild()
+    elif command == "verify":
+        sandbox.verify_command()
+    elif command == "claude":
+        sandbox.agent(["claude"] + args[1:])
+    elif command == "agy":
+        sandbox.agent(["agy", "--dangerously-skip-permissions"] + args[1:])
+    elif command == "update":
+        sandbox.update()
+    elif command in ("-h", "--help", "help"):
+        print_help()
+    else:
+        die(f"unknown command '{command}'. Usage: sandbox [--engine podman|docker] [rebuild|verify|update|"
+            "check-config <dir>|claude [args]|agy [args]|forward <port> [host-port]]")
+
+
+if __name__ == "__main__":
+    for stream in (sys.stdout, sys.stderr):
+        stream.reconfigure(errors="surrogateescape")
+    try:
+        main(sys.argv[1:])
+    except KeyboardInterrupt:
+        sys.exit(130)
