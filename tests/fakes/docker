@@ -1,0 +1,3 @@
+#!/usr/bin/env bash
+# Fake docker for the tests: the fake podman, logged and named as docker.
+FAKE_ENGINE=docker exec "$(dirname "$(readlink -f "$0")")/podman" "$@"

@@ -33,7 +33,7 @@ The template commit a repo's copy of the template config was last updated to, re
 _Avoid_: lock file, pin
 
 **Sandbox check**:
-The verification that the sandbox's guarantees hold. Its in-sandbox part (`.devcontainer/check-sandbox.sh`) is the launcher-agnostic way to tell whether anything leaked; its host-side part, run by the sandbox command, checks what can't be seen from inside, such as published ports.
+The verification that the sandbox's guarantees hold. Its in-sandbox part (`.devcontainer/check-sandbox.py`) is the launcher-agnostic way to tell whether anything leaked; its host-side part, run by the sandbox command, checks what can't be seen from inside, such as published ports.
 _Avoid_: test, health check
 
 **Forward**:

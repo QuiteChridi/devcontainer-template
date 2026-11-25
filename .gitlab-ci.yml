@@ -21,16 +21,18 @@ secret_detection:
 # GitHub, where sandbox update copies .devcontainer/ from into other repos and
 # runs it on their hosts. The mirror doesn't wait for this job, and anyone who
 # can push can change this file, so it catches mistakes; it isn't a gate.
-# It also runs the sandbox command's other tests, which need no container.
+# It also runs the tests, which need no container; the sandbox check's tests of
+# the real mounts run only inside a sandbox, so they are skipped here.
 merge-checks:
   stage: test
-  image: ubuntu:24.04@sha256:9c7f200c07e3d4a03e7249d2c16bf66a51120fb876aa2242cf31451412543289
+  image: ghcr.io/astral-sh/uv:0.13.8-python3.14-trixie-slim@sha256:81a1340fea1e72ad4a8e9a016128b0c61041cf182ea49fd788023e52842bc147
   script:
     - apt-get update
-    - DEBIAN_FRONTEND=noninteractive apt-get install -y --no-install-recommends git socat iproute2
-    # As root, chmod 000 doesn't stop reads, so the "unreadable is refused" tests would fail.
+    - DEBIAN_FRONTEND=noninteractive apt-get install -y --no-install-recommends git just socat
+    # As root, chmod 000 doesn't stop reads, so the "unreadable is refused" tests would be skipped.
     - useradd --create-home ci
-    - su ci -c 'bin/sandbox check-config .devcontainer'
-    - su ci -c 'bash tests/check-config.sh'
-    - su ci -c 'bash tests/forward-and-port-check.sh'
-    - su ci -c 'bash tests/update-guard.sh'
+    # The sandbox command must run on Python 3.9 (ADR 0002); the tests start it
+    # with SANDBOX_PYTHON. Everything else runs on the image's Python, which must
+    # not be newer than the sandbox image's.
+    - su ci -c 'uv python install 3.9.25'
+    - su ci -c 'export SANDBOX_PYTHON="$(uv python find --managed-python 3.9.25)" && "$SANDBOX_PYTHON" --version && python3 --version && "$SANDBOX_PYTHON" bin/sandbox check-config .devcontainer && python3 -m unittest discover -s tests -v'
