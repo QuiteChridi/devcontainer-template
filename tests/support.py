@@ -8,7 +8,6 @@ Every test gets its own HOME, so the developer's git config never leaks in.
 """
 
 import os
-import stat
 import subprocess
 import tempfile
 import unittest
@@ -45,14 +44,12 @@ def git(*args, cwd=None, check=True):
 
 
 def write(path, text, executable=False):
+    """Write a fixture file with a fixed mode (0o755 or 0o644), independent
+    of the caller's umask."""
     path = Path(path)
     path.parent.mkdir(parents=True, exist_ok=True)
     path.write_text(text)
-    mode = path.stat().st_mode
-    if executable:
-        path.chmod(mode | stat.S_IXUSR | stat.S_IXGRP | stat.S_IXOTH)
-    else:
-        path.chmod(mode & ~(stat.S_IXUSR | stat.S_IXGRP | stat.S_IXOTH))
+    path.chmod(0o755 if executable else 0o644)
 
 
 def is_executable(path):
