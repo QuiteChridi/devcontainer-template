@@ -44,13 +44,8 @@ def git(*args, cwd=None, check=True):
 
 
 def write(path, text, executable=False):
-    """Write a fixture file with a fixed mode, not one derived from the umask.
-
-    write_text() creates the file with 0o666 & ~umask, so deriving the mode
-    from it made the fixtures 0o664 and 0o775 under umask 002 (the CI runner)
-    and 0o644/0o755 under umask 022. Anything that copies or compares those
-    modes then sees a different repo depending on the caller's umask.
-    """
+    """Write a fixture file with a fixed mode (0o755 or 0o644), independent
+    of the caller's umask."""
     path = Path(path)
     path.parent.mkdir(parents=True, exist_ok=True)
     path.write_text(text)
