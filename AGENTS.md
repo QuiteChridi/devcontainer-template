@@ -28,7 +28,7 @@ Issues live in GitLab Issues for schmidiandchridi-group/devcontainer-template, v
 
 ### Triage labels
 
-Default vocabulary: `needs-triage`, `needs-info`, `ready-for-agent`, `ready-for-human`, `wontfix`. See `docs/agents/triage-labels.md`.
+Default vocabulary: `state::` and `kind::` on issues, `wayfinder::` on decision tickets, `agent::` and the `taken` lease on MRs. See `docs/agents/triage-labels.md`.
 
 ### Domain docs
 
