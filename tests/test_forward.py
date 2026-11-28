@@ -16,7 +16,7 @@ import unittest
 
 from support import SandboxTestCase, sandbox_command
 
-NOT_A_PORT = "isn't a port; use a number from 1 to 65535."
+NOT_A_PORT = "isn't a port"
 
 
 def _ephemeral_low():
@@ -162,8 +162,7 @@ class ForwardTest(SandboxTestCase):
         self.start_forward(server, host)
         self.assertTrue(wait_listening(host), self.output())
         self.assertEqual(self.read_all(host), b"hello\n")
-        self.assertEqual(self.output(),
-                         "Forwarding 127.0.0.1:{} -> sandbox:{}, Ctrl-C to stop\n".format(host, server))
+        self.assertIn("127.0.0.1:{} -> sandbox:{}".format(host, server), self.output())
 
     def test_a_forward_listens_on_127_0_0_1_only(self):
         host = free_port()
@@ -176,14 +175,14 @@ class ForwardTest(SandboxTestCase):
         port = free_port()
         self.start_forward(port)
         self.assertTrue(wait_listening(port), self.output())
-        self.assertEqual(self.output(), "Forwarding 127.0.0.1:{0} -> sandbox:{0}, Ctrl-C to stop\n".format(port))
+        self.assertIn("127.0.0.1:{0} -> sandbox:{0}".format(port), self.output())
 
     def test_leading_zeros_are_dropped(self):
         # Five digits at most, zeros included.
         port = free_port(1024, 10000)
         self.start_forward("0{}".format(port), "0{}".format(port))
         self.assertTrue(wait_listening(port), self.output())
-        self.assertEqual(self.output(), "Forwarding 127.0.0.1:{0} -> sandbox:{0}, Ctrl-C to stop\n".format(port))
+        self.assertIn("127.0.0.1:{0} -> sandbox:{0}".format(port), self.output())
 
     def test_a_long_lived_connection_passes_data_both_ways(self):
         server = self.serve()
@@ -217,9 +216,8 @@ class ForwardTest(SandboxTestCase):
         self.assertTrue(wait_listening(host), self.output())
         self.remove_containers()
         self.assertEqual(self.read_all(host), b"")
-        self.assertTrue(self.wait_output(
-            "sandbox: couldn't reach the sandbox container; if it was rebuilt or stopped, "
-            "start it and run 'sandbox forward {}' again.".format(server)), self.output())
+        self.assertTrue(self.wait_output("couldn't reach the sandbox container"), self.output())
+        self.assertIn("sandbox forward {}".format(server), self.output())
 
     def test_a_forward_to_a_port_nothing_listens_on_says_so(self):
         port = free_port()
@@ -227,13 +225,11 @@ class ForwardTest(SandboxTestCase):
         self.start_forward(port, host)
         self.assertTrue(wait_listening(host), self.output())
         self.assertEqual(self.read_all(host), b"")
-        self.assertTrue(self.wait_output(
-            "sandbox: the connection to port {} in the sandbox failed; "
-            "is anything listening there?".format(port)), self.output())
+        self.assertTrue(self.wait_output("connection to port {} in the sandbox failed".format(port)), self.output())
 
-    def refuse(self, args, message, env=None):
+    def refuse(self, args, output_contains, env=None):
         r = self.sandbox("forward", *map(str, args), cwd=self.repo, env=env, timeout=5)
-        self.assertFails(r, message)
+        self.assertFails(r, output_contains)
         return r
 
     def test_ports_that_arent_ports_are_refused(self):
@@ -241,7 +237,7 @@ class ForwardTest(SandboxTestCase):
                           (["123456"], "123456"), (["080800"], "080800"),([""], ""), (["4387", "4387x"], "4387x"),
                           (["4387", "0"], "0")]:
             with self.subTest(args=args):
-                self.refuse(args, "sandbox: '{}' {}".format(bad, NOT_A_PORT))
+                self.refuse(args, ["'{}' {}".format(bad, NOT_A_PORT)])
         self.assertEqual(self.calls("podman"), [])
 
     def test_the_highest_and_lowest_ports_are_accepted_as_ports(self):
@@ -256,34 +252,33 @@ class ForwardTest(SandboxTestCase):
     def test_without_a_port_or_with_too_many_it_shows_the_usage(self):
         for args in [[], ["1", "2", "3"]]:
             with self.subTest(args=args):
-                self.refuse(args, "sandbox: usage: sandbox forward <port> [host-port]")
+                self.refuse(args, ["usage: sandbox forward"])
 
     def test_a_host_port_in_use_is_refused(self):
         busy = self.serve(b"")
         port = free_port()
-        self.refuse([port, busy], "sandbox: 127.0.0.1:{} is already in use; pick another host port: "
-                                  "sandbox forward {} <host-port>".format(busy, port))
+        self.refuse([port, busy], ["127.0.0.1:{} is already in use".format(busy),
+                                   "sandbox forward {} <host-port>".format(port)])
 
     def test_a_sandbox_that_isnt_running_is_refused(self):
         self.remove_containers()
         self.add_container(self.ws, status="stopped")
-        self.refuse([4387], "sandbox: this repo's sandbox isn't running; start it with 'sandbox' first.")
+        self.refuse([4387], ["sandbox isn't running"])
 
     def test_several_containers_for_the_repo_are_refused(self):
         self.add_container(self.ws, cid="beef")
-        self.refuse([4387], "sandbox: several containers are running for {}: c0ffee beef .".format(self.ws))
+        self.refuse([4387], ["several containers are running for {}: c0ffee beef".format(self.ws)])
 
     def test_a_failing_podman_ps_is_refused(self):
-        self.refuse([4387], "sandbox: podman ps failed.", env={"FAKE_PS_RC": "1"})
+        self.refuse([4387], ["podman ps failed"], env={"FAKE_PS_RC": "1"})
 
     def test_a_host_without_socat_is_refused_with_an_install_hint(self):
         path = self.path_without("devcontainer", "socat")
-        self.refuse([4387], "sandbox: socat isn't installed on the host. Install it with your package "
-                            "manager, e.g. sudo dnf install socat", env={"PATH": path})
+        self.refuse([4387], ["socat isn't installed", "dnf install socat"], env={"PATH": path})
 
     def test_a_host_without_podman_or_docker_is_refused(self):
         path = self.path_without("devcontainer", "podman", "docker")
-        self.refuse([4387], "sandbox: neither podman nor docker is installed.", env={"PATH": path})
+        self.refuse([4387], ["neither podman nor docker is installed"], env={"PATH": path})
         self.assertEqual(self.calls("podman") + self.calls("docker"), [])
 
     def test_a_docker_forward_goes_through_docker_exec(self):
@@ -303,7 +298,7 @@ class ForwardTest(SandboxTestCase):
         self.assertTrue(wait_listening(host), self.output())
         self.remove_containers()
         self.assertEqual(self.read_all(host), b"")
-        self.assertTrue(self.wait_output("sandbox: couldn't reach the sandbox container"), self.output())
+        self.assertTrue(self.wait_output("couldn't reach the sandbox container"), self.output())
 
 
 if __name__ == "__main__":

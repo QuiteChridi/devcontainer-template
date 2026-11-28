@@ -4,21 +4,8 @@
 # it to ~/.local/bin; it's never symlinked, so the sandbox can't change the
 # installed copy.
 #
-#   sandbox [--engine podman|docker] <command> ...
-#                     the container engine: --engine, else SANDBOX_ENGINE, else
-#                     podman if installed, else docker
-#   sandbox           create or start the sandbox, then open zsh in it
-#   sandbox rebuild   remove the container, create it again, then open zsh in it
-#   sandbox verify    create or start the sandbox, then run the sandbox check
-#   sandbox update    merge the template config from GitHub main into this repo
-#   sandbox check-config <dir>  run the merge checks on a template config
-#   sandbox claude [args]  create or start the sandbox, run the sandbox check,
-#                     then run claude in it (refuses if the check fails)
-#   sandbox agy [args]  the same for agy, run with --dangerously-skip-permissions
-#   sandbox forward <port> [host-port]  make <port> in the running sandbox
-#                     reachable on the host's 127.0.0.1:<host-port> (default
-#                     <port>) until Ctrl-C
-# Whenever a container is created, the sandbox check runs before the shell opens.
+# The commands are documented in COMMANDS below, the one source of both
+# `sandbox help` and the command reference (`sandbox help --full`).
 
 import os
 import re
@@ -28,6 +15,7 @@ import stat
 import subprocess
 import sys
 import tempfile
+import textwrap
 
 TEMPLATE_URL = "git@github.com:QuiteChridi/devcontainer-template.git"
 MARKER_NAME = ".template-version"
@@ -40,6 +28,63 @@ FORWARD_CONNECTION = "_forward-connection"
 # What socat's EXEC address passes through unchanged on every socat version.
 SOCAT_SAFE = re.compile(r"[A-Za-z0-9/._+-]+")
 ENGINES = ("podman", "docker")
+
+
+# The commands, for `sandbox help` and its --full reference. Each is (usage, the
+# one-line summary, the details as Markdown paragraphs, a how-to guide or None).
+COMMANDS = (
+    ("sandbox", "create or start the sandbox, then open zsh in it", [
+        "When it creates a container, it runs the sandbox check before opening the shell. "
+        "If the check fails, it says so and waits for Enter; don't start an agent until it passes.",
+        "Before starting, it creates `~/.gemini/GEMINI.md` (empty) and `~/.gemini/config/skills/` "
+        "on the host if missing, so the Antigravity bind mounts don't fail on a host that never "
+        "ran Antigravity.",
+        "Refuses a repo whose template config has no `.devcontainer/check-sandbox.py` (it predates "
+        "the Python sandbox check); run `sandbox update`.",
+    ], None),
+    ("sandbox rebuild", "remove the container, create it again, then open zsh in it", [
+        "Runs the sandbox check before opening the shell, like `sandbox`. "
+        "Needed after any change to the template config.",
+    ], "change-the-config.md"),
+    ("sandbox verify", "create or start the sandbox, then run the sandbox check", [
+        "The sandbox check is `python3 .devcontainer/check-sandbox.py` inside, then a host-side "
+        "part that fails if the container has any published port.",
+    ], None),
+    ("sandbox claude [<args>]", "create or start the sandbox, run the sandbox check, then "
+     "claude <args> in it; refuses if the check fails", [
+        "Runs the sandbox check every time, not only when it creates the container.",
+    ], None),
+    ("sandbox agy [<args>]", "the same for agy, run with --dangerously-skip-permissions", [
+        "Runs `agy --dangerously-skip-permissions <args>`, so Antigravity is unrestricted inside "
+        "the sandbox.",
+    ], None),
+    ("sandbox update", "merge the template config from the template repo's main into this repo", [
+        "Clones the template repo's `main` with your host git and three-way merges its "
+        "`.devcontainer/` into this repo, using the template version in "
+        "`.devcontainer/.template-version` as the base. Shows the full diff and asks before "
+        "writing anything; conflicts are left as conflict markers. Without a template version (a "
+        "repo that copied the template by hand), or when that commit is gone from the template "
+        "repo, it offers a full replace, which deletes local-only files.",
+        "Refuses if `.devcontainer/` has uncommitted changes or the merged result fails the merge "
+        "checks. Never changes the `\"name\"` in `devcontainer.json`; a new repo gets its folder "
+        "name.",
+    ], "update-the-template.md"),
+    ("sandbox forward <port> [<host-port>]", "make <port> in the running sandbox reachable on "
+     "the host's 127.0.0.1:<host-port> (default <port>) until Ctrl-C", [
+        "Starts and changes nothing in the sandbox. Needs `socat` on the host. Refuses if the "
+        "sandbox isn't running or the host port is in use.",
+    ], "forward-a-port.md"),
+    ("sandbox check-config <dir>", "run the merge checks on a template config", [
+        "Exits non-zero if they fail. Works anywhere: needs no container or repo.",
+    ], None),
+    ("sandbox help [--full]", "print the command summary, or with --full the command reference", [
+        "Works anywhere.",
+    ], None),
+)
+ENGINE_OPTION = ("--engine podman|docker", "the container engine; default SANDBOX_ENGINE, "
+                 "else podman if installed, else docker")
+USAGE = "sandbox [--engine podman|docker] [<command>] [<args>]"
+SUMMARY = "Sandbox command: start the sandbox of the git repo you're in and open a shell."
 
 
 def err(text):
@@ -292,7 +337,7 @@ class Sandbox:
         lines = ids.split("\n")
         if len(lines) > 1:
             return None, (f"several containers are running for {self.workspace}: "
-                          + "".join(line + " " for line in lines))
+                          + " ".join(lines))
         return ids, None
 
     def forward(self, args):
@@ -732,14 +777,49 @@ def set_exec(path, executable):
     os.chmod(path, mode | bits if executable else mode & ~bits)
 
 
-def print_help():
-    """Print the header comment, up to the first line that isn't one."""
-    with open(__file__) as f:
-        lines = f.read().split("\n")[1:]
-    for line in lines:
-        if not line.startswith("#"):
-            break
-        out(line[2:] if line.startswith("# ") else line[1:])
+def help_text():
+    """The terminal summary of the commands, from COMMANDS."""
+    def entry(usage, summary):
+        return [f"  {usage}"] + textwrap.wrap(summary, 80, initial_indent=" " * 6,
+                                              subsequent_indent=" " * 6)
+    lines = [SUMMARY, "Run it on the host.", "", f"usage: {USAGE}", ""]
+    lines += entry(*ENGINE_OPTION) + [""]
+    for usage, summary, _details, _guide in COMMANDS:
+        lines += entry(usage, summary)
+    lines += ["", "Details: sandbox help --full"]
+    return "\n".join(lines) + "\n"
+
+
+def reference_markdown():
+    """The command reference, as Markdown, from COMMANDS."""
+    def section(heading, summary, details, guide):
+        # Code spans, so Markdown keeps <placeholders> instead of reading them as HTML.
+        summary = re.sub(r"[\w.:]*<[^>]+>|--[\w-]+", r"`\g<0>`", summary)
+        text = [f"## {heading}", "", summary[0].upper() + summary[1:] + "."]
+        text += [p for d in details for p in ("", d)]
+        if guide:
+            text += ["", f"How-to: [{guide[:-3].replace('-', ' ')}](docs/how-to/{guide})."]
+        return text + [""]
+    lines = ["# Command reference", "",
+             "The sandbox command runs on the host. Unless noted, every command works from anywhere "
+             "inside a git repo that has the template config. How-to guides are in the template "
+             "repo.", "",
+             f"    {USAGE}", ""]
+    lines += section(f"`{ENGINE_OPTION[0]}`", ENGINE_OPTION[1],
+                     ["A global option: it must come before the command."], "choose-an-engine.md")
+    for usage, summary, details, guide in COMMANDS:
+        lines += section(f"`{usage}`", summary, details, guide)
+    return "\n".join(lines)
+
+
+def print_help(args):
+    if args == []:
+        sys.stdout.write(help_text())
+    elif args == ["--full"]:
+        sys.stdout.write(reference_markdown())
+    else:
+        die("usage: sandbox help [--full]")
+    sys.exit(0)
 
 
 def parse_engine(args):
@@ -766,6 +846,8 @@ def main(args):
 
     engine, args = parse_engine(args)
     command = args[0] if args else ""
+    if command in ("-h", "--help", "help"):
+        print_help(args[1:])
     # Only reads files, so unlike the other commands it runs anywhere, CI included.
     if command == "check-config":
         if len(args) != 2:
@@ -802,11 +884,8 @@ def main(args):
         sandbox.agent(["agy", "--dangerously-skip-permissions"] + args[1:])
     elif command == "update":
         sandbox.update()
-    elif command in ("-h", "--help", "help"):
-        print_help()
     else:
-        die(f"unknown command '{command}'. Usage: sandbox [--engine podman|docker] [rebuild|verify|update|"
-            "check-config <dir>|claude [args]|agy [args]|forward <port> [host-port]]")
+        die(f"unknown command '{command}'. Run 'sandbox help' for the commands.")
 
 
 if __name__ == "__main__":
