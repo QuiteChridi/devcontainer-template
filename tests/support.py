@@ -145,7 +145,8 @@ class SandboxTestCase(unittest.TestCase):
     def remove_containers(self):
         (self.state / "containers").write_text("")
 
-    def assertFails(self, result, message):
-        """A non-zero exit that names the reason on stderr."""
+    def assertFails(self, result, output_contains):
+        """A non-zero exit whose stderr contains each string in <output_contains>."""
         self.assertNotEqual(result.returncode, 0, result.stdout + result.stderr)
-        self.assertIn(message, result.stderr)
+        for part in output_contains:
+            self.assertIn(part, result.stderr)

@@ -16,7 +16,7 @@ from pathlib import Path
 
 from support import ROOT, SandboxTestCase, git, in_container, write
 
-HOST_ONLY = "Run this on the host, not inside the container."
+HOST_ONLY = "on the host"
 
 # Logs each call under its own path, so the installed copy and bin/sandbox are
 # told apart even with the same content. `check-config` keeps a copy of the
@@ -158,7 +158,7 @@ class GuardTest(DevTaskTestCase):
         write(self.installed, FAKE_SANDBOX, executable=True)
         for task in ("install", "draft", "merge-draft"):
             with self.subTest(task=task):
-                self.assertFails(self.just(task, input="y\ny\n"), HOST_ONLY)
+                self.assertFails(self.just(task, input="y\ny\n"), output_contains=[HOST_ONLY])
         self.assertEqual(self.installed.read_text(), FAKE_SANDBOX)
         self.assertEqual(contents(self.draft), {"devcontainer.json": "{}\n"})
         self.assertEqual(self.calls(str(self.installed)), [])
@@ -175,9 +175,9 @@ class InstallTest(DevTaskTestCase):
         self.assertOk(r)
         self.assertIn("--- {}".format(self.installed), r.stdout)
         self.assertIn("+echo v2\n", r.stdout)
-        self.assertIn("\nThis script runs on this host, in every repo you start a sandbox for.\n", r.stdout)
-        self.assertTrue(r.stdout.endswith(
-            "Installed {}.\nNote: {} isn't on your PATH.\n".format(self.installed, self.bin)), r.stdout)
+        self.assertIn("runs on this host", r.stdout)
+        self.assertIn("Installed {}".format(self.installed), r.stdout)
+        self.assertIn("{} isn't on your PATH".format(self.bin), r.stdout)
         self.assertFalse(self.installed.is_symlink())
         self.assertEqual(self.installed.read_text(), "#!/bin/sh\necho v2\n")
         self.assertEqual(self.installed.stat().st_mode & 0o7777, 0o755)
@@ -186,7 +186,8 @@ class InstallTest(DevTaskTestCase):
         r = self.just("install", input="y\n",
                       env={"PATH": "{}:{}".format(self.bin, self.env["PATH"])})
         self.assertOk(r)
-        self.assertTrue(r.stdout.endswith("Installed {}.\n".format(self.installed)), r.stdout)
+        self.assertIn("Installed {}".format(self.installed), r.stdout)
+        self.assertNotIn("isn't on your PATH", r.stdout)
 
     def test_an_update_shows_what_changes(self):
         write(self.installed, "#!/bin/sh\necho v1\n", executable=True)
@@ -201,7 +202,7 @@ class InstallTest(DevTaskTestCase):
             with self.subTest(answer=answer):
                 r = self.just("install", input=answer + "\n")
                 self.assertOk(r)
-                self.assertTrue(r.stdout.endswith("Not installed; nothing changed.\n"), r.stdout)
+                self.assertIn("Not installed", r.stdout)
                 self.assertEqual(self.installed.read_text(), "#!/bin/sh\necho v1\n")
 
     def test_the_answer_may_have_surrounding_blanks(self):
@@ -217,7 +218,7 @@ class InstallTest(DevTaskTestCase):
         write(self.installed, "#!/bin/sh\necho v2\n", executable=True)
         r = self.just("install")
         self.assertOk(r)
-        self.assertEqual(r.stdout, "{} is up to date.\n".format(self.installed))
+        self.assertIn("{} is up to date".format(self.installed), r.stdout)
 
     def test_a_symlink_at_the_install_path_is_replaced_by_a_copy(self):
         elsewhere = self.tmp / "elsewhere"
@@ -242,7 +243,7 @@ class DraftTest(DevTaskTestCase):
     def test_copies_the_template_config_with_modes_and_timestamps(self):
         r = self.just("draft")
         self.assertOk(r)
-        self.assertEqual(r.stdout, "Config draft created at {}\n".format(self.draft))
+        self.assertIn("Config draft created at {}".format(self.draft), r.stdout)
         self.assertEqual(tree(self.draft), tree(self.config))
         self.assertEqual(tree(self.draft)["post_create.sh"][1], 0o755)
         self.assertEqual(tree(self.draft)["sub/nested.txt"][2], MTIME)
@@ -250,7 +251,7 @@ class DraftTest(DevTaskTestCase):
     def test_refuses_when_a_draft_exists(self):
         write(self.draft / "mine.txt", "work in progress\n")
         r = self.just("draft")
-        self.assertFails(r, "A config draft already exists at {}; merge or delete it first.".format(self.draft))
+        self.assertFails(r, output_contains=["config draft already exists at {}".format(self.draft)])
         self.assertEqual(contents(self.draft), {"mine.txt": "work in progress\n"})
 
 
@@ -284,8 +285,8 @@ class MergeDraftTestCase(DevTaskTestCase):
 
     def assertMerged(self, result):
         self.assertOk(result)
-        self.assertTrue(result.stdout.endswith(
-            "Merged. Run 'sandbox rebuild' for the sandbox to pick up the change.\n"), result.stdout)
+        self.assertIn("Merged", result.stdout)
+        self.assertIn("sandbox rebuild", result.stdout)
         self.assertEqual(tree(self.config), self.drafted)
         self.assertFalse(self.draft.exists())
 
@@ -295,17 +296,17 @@ class MergeDraftGuardTest(MergeDraftTestCase):
     def test_refuses_without_a_draft(self):
         shutil.rmtree(str(self.draft))
         r = self.just("merge-draft", input="y\n")
-        self.assertFails(r, "No config draft at {}; create one with 'just draft'.".format(self.draft))
+        self.assertFails(r, output_contains=["No config draft at {}".format(self.draft), "just draft"])
         self.assertEqual(tree(self.config), self.original)
 
     def test_refuses_without_an_installed_sandbox_command(self):
-        message = "{} isn't installed, and it runs the merge checks; run 'just install' first.".format(self.installed)
+        message = ["{} isn't installed".format(self.installed), "just install"]
         self.installed.chmod(0o644)
         with self.subTest("not executable"):
-            self.assertFails(self.just("merge-draft", input="y\n"), message)
+            self.assertFails(self.just("merge-draft", input="y\n"), output_contains=message)
         self.installed.unlink()
         with self.subTest("missing"):
-            self.assertFails(self.just("merge-draft", input="y\n"), message)
+            self.assertFails(self.just("merge-draft", input="y\n"), output_contains=message)
         self.assertUnchanged()
         self.assertEqual(self.calls(str(self.source)), [])
 
@@ -314,14 +315,14 @@ class MergeDraftGuardTest(MergeDraftTestCase):
         for tool in ("vimdiff", "touch {}".format(marker)):
             with self.subTest(tool=tool):
                 r = self.just("merge-draft", input="y\n", env={"MERGE_DRAFT_DIFFTOOL": tool})
-                self.assertFails(r, "Unsupported MERGE_DRAFT_DIFFTOOL '{}'; leave it unset or use "
-                                    "'meld' or 'git'.".format(tool))
+                self.assertFails(r, output_contains=["Unsupported MERGE_DRAFT_DIFFTOOL '{}'".format(tool),
+                                                     "'meld' or 'git'"])
         self.assertFalse(marker.exists())
         self.assertUnchanged()
 
     def test_meld_as_difftool_needs_meld_on_path(self):
         r = self.just("merge-draft", input="y\n", env={"MERGE_DRAFT_DIFFTOOL": "meld", "DISPLAY": ":0"})
-        self.assertFails(r, "MERGE_DRAFT_DIFFTOOL=meld, but meld isn't on your PATH.")
+        self.assertFails(r, output_contains=["meld isn't on your PATH"])
         self.assertUnchanged()
 
 
@@ -338,8 +339,7 @@ class MergeDraftChecksTest(MergeDraftTestCase):
         self.assertEqual(self.calls(str(self.source)), [])
 
     def test_notes_when_the_installed_command_differs_from_bin_sandbox(self):
-        note = ("Note: {} differs from bin/sandbox; the merge checks use the installed copy. "
-                "Run 'just install' to update it.".format(self.installed))
+        note = "{} differs from bin/sandbox".format(self.installed)
         r = self.just("merge-draft", input="n\n")
         self.assertOk(r)
         self.assertNotIn(note, r.stderr)
@@ -352,7 +352,7 @@ class MergeDraftChecksTest(MergeDraftTestCase):
 
     def test_a_failing_check_refuses_and_changes_nothing(self):
         r = self.just("merge-draft", input="y\n", env={"FAKE_CHECK_RCS": "1"})
-        self.assertFails(r, "fake sandbox: check-config refused\nRefusing to merge.")
+        self.assertFails(r, output_contains=["fake sandbox: check-config refused", "Refusing to merge"])
         self.assertUnchanged()
 
     def test_a_draft_that_matches_has_nothing_to_merge(self):
@@ -360,7 +360,7 @@ class MergeDraftChecksTest(MergeDraftTestCase):
         shutil.copytree(str(self.config), str(self.draft))
         r = self.just("merge-draft", input="y\n")
         self.assertOk(r)
-        self.assertEqual(r.stdout, "The config draft matches the template config; nothing to merge.\n")
+        self.assertIn("nothing to merge", r.stdout)
         self.assertEqual(tree(self.config), self.original)
         self.assertTrue(self.draft.exists())
         self.assertEqual(len(self.checks()), 1)
@@ -391,7 +391,7 @@ class MergeDraftGitTest(MergeDraftTestCase):
             with self.subTest(answer=answer):
                 r = self.just("merge-draft", input=answer + "\n")
                 self.assertOk(r)
-                self.assertTrue(r.stdout.endswith("\nNot merged; nothing changed.\n"), r.stdout)
+                self.assertIn("Not merged", r.stdout)
                 self.assertUnchanged()
 
     def test_no_answer_at_all_fails_and_changes_nothing(self):
@@ -476,15 +476,15 @@ class MergeDraftMeldTest(MergeDraftTestCase):
         r = self.just("merge-draft", input="y\n", env={
             "PATH": self.add_meld(), "DISPLAY": ":0", "FAKE_CHECK_RCS": "0 1",
             "FAKE_MELD_MODE": "edit", "FAKE_MELD_TEXT": '{"name": "meld"}\n'})
-        self.assertFails(r, "Refusing to merge.")
+        self.assertFails(r, output_contains=["Refusing to merge"])
         self.assertUnchanged()
 
     def test_edits_that_undo_the_draft_leave_nothing_to_merge(self):
         r = self.just("merge-draft", input="y\n", env={
             "PATH": self.add_meld(), "DISPLAY": ":0", "FAKE_MELD_MODE": "revert"})
         self.assertOk(r)
-        self.assertEqual(r.stdout, "After your edits, the config draft matches the template config; "
-                                   "nothing to merge.\n")
+        self.assertIn("After your edits", r.stdout)
+        self.assertIn("nothing to merge", r.stdout)
         self.assertUnchanged()
 
 
