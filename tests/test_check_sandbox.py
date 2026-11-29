@@ -10,7 +10,7 @@ import os
 import subprocess
 import unittest
 
-from support import ROOT
+from support import ROOT, environ_without_git
 
 CHECK = ROOT / ".devcontainer" / "check-sandbox.py"
 
@@ -19,25 +19,27 @@ ALL_OK = [
     "ok    workspace is owned by and writable for vscode user",
     "ok    no host ~/.ssh",
     "ok    git config has no include/ssh/askpass settings",
-    "ok    only workspace, .devcontainer, ~/.claude, ~/.gemini and tracker logins are mounted",
+    "ok    only workspace, .devcontainer and declared mounts are mounted",
     "ok    no forwarded auth env vars (SSH agent, askpass, IDE IPC, tokens)",
     "ok    no forwarded auth sockets in /tmp",
-    "ok    git credential helpers are only gh/glab",
+    "ok    git credential helpers are only the declared ones: gh, glab",
     "ok    .devcontainer is read-only",
-    "ok    ~/.claude is a named volume",
-    "ok    CLAUDE_CONFIG_DIR is set",
-    "ok    ~/.claude is writable",
-    "ok    ~/.gemini is a named volume",
-    "ok    ~/.gemini is writable",
-    "ok    ~/.gemini/GEMINI.md is read-only",
-    "ok    ~/.gemini/config/skills is read-only",
-    "ok    ~/.config/gh is a named volume",
-    "ok    ~/.config/glab-cli is a named volume",
+    "ok    sandbox-check.json of local/ and its features is valid",
+    "ok    ~/.config/gh is a writable named volume (declared by features/github)",
+    "ok    ~/.config/gh is writable (declared by features/github)",
+    "ok    ~/.config/glab-cli is a writable named volume (declared by features/gitlab)",
+    "ok    ~/.config/glab-cli is writable (declared by features/gitlab)",
+    "ok    ~/.claude is a writable bind (declared by features/mount-host-agent-config)",
+    "ok    ~/.claude is writable (declared by features/mount-host-agent-config)",
+    "ok    ~/.gemini is a writable bind (declared by features/mount-host-agent-config)",
+    "ok    ~/.gemini is writable (declared by features/mount-host-agent-config)",
+    "ok    CLAUDE_CONFIG_DIR is ~/.claude (features/claude)",
 ]
 
 AUTH_ENV = "no forwarded auth env vars (SSH agent, askpass, IDE IPC, tokens)"
 GIT_SETTINGS = "git config has no include/ssh/askpass settings"
-HELPERS = "git credential helpers are only gh/glab"
+HELPERS = "git credential helpers are only the declared ones: gh, glab"
+CLAUDE_CONFIG_DIR = "CLAUDE_CONFIG_DIR is ~/.claude (features/claude)"
 
 
 def _mount_points():
@@ -60,7 +62,7 @@ class SandboxCheckTest(unittest.TestCase):
     def run_check(self, env=None, unset=(), git_config=()):
         """Run the check from the workspace, as the sandbox command does, with
         extra env vars and git config entries (through GIT_CONFIG_COUNT)."""
-        full = {k: v for k, v in os.environ.items() if k not in unset}
+        full = {k: v for k, v in environ_without_git().items() if k not in unset}
         full.update(env or {})
         if git_config:
             full["GIT_CONFIG_COUNT"] = str(len(git_config))
@@ -85,7 +87,8 @@ class SandboxCheckTest(unittest.TestCase):
         self.assertEqual(r.returncode, 0)
 
     def test_the_result_doesnt_depend_on_the_working_directory(self):
-        r = subprocess.run(["python3", str(CHECK)], cwd="/", capture_output=True, text=True, timeout=60)
+        r = subprocess.run(["python3", str(CHECK)], cwd="/", capture_output=True, text=True, timeout=60,
+                           env=environ_without_git())
         self.assertEqual(r.stdout.splitlines(), ALL_OK)
         self.assertEqual(r.returncode, 0)
 
@@ -148,13 +151,13 @@ class SandboxCheckTest(unittest.TestCase):
         self.assertOnlyFails(r, GIT_SETTINGS, HELPERS)
 
     def test_a_missing_or_wrong_CLAUDE_CONFIG_DIR_fails(self):
-        self.assertOnlyFails(self.run_check(unset=["CLAUDE_CONFIG_DIR"]), "CLAUDE_CONFIG_DIR is set")
-        self.assertOnlyFails(self.run_check(env={"CLAUDE_CONFIG_DIR": "/tmp/claude"}), "CLAUDE_CONFIG_DIR is set")
+        self.assertOnlyFails(self.run_check(unset=["CLAUDE_CONFIG_DIR"]), CLAUDE_CONFIG_DIR)
+        self.assertOnlyFails(self.run_check(env={"CLAUDE_CONFIG_DIR": "/tmp/claude"}), CLAUDE_CONFIG_DIR)
 
     def test_several_failures_are_all_reported(self):
         r = self.run_check(env={"GH_TOKEN": "x"}, unset=["CLAUDE_CONFIG_DIR"],
                            git_config=[("core.sshCommand", "ssh"), ("credential.helper", "store")])
-        self.assertOnlyFails(r, AUTH_ENV, GIT_SETTINGS, HELPERS, "CLAUDE_CONFIG_DIR is set")
+        self.assertOnlyFails(r, AUTH_ENV, GIT_SETTINGS, HELPERS, CLAUDE_CONFIG_DIR)
 
 
 if __name__ == "__main__":

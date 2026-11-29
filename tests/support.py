@@ -5,6 +5,9 @@ runs it, with the fake podman and devcontainer from tests/fakes first on PATH.
 CI sets SANDBOX_PYTHON to the oldest Python the sandbox command supports
 (ADR 0002); the tests then start the sandbox command with that Python.
 Every test gets its own HOME, so the developer's git config never leaks in.
+No child process inherits GIT_* variables: git exports GIT_DIR and friends to
+the commands it runs (`git rebase --exec`, hooks), and a fixture's git would
+then write into that repo.
 """
 
 import os
@@ -24,6 +27,11 @@ _DROPPED_PREFIXES = ("GIT_", "FAKE_")
 _DROPPED = {"SANDBOX_TEST", "SANDBOX_PYTHON", "XDG_CONFIG_HOME"}
 
 
+def environ_without_git():
+    """os.environ without the GIT_* variables, for any child process."""
+    return {k: v for k, v in os.environ.items() if not k.startswith("GIT_")}
+
+
 def sandbox_command(python=None):
     """The command that starts the sandbox command: through <python>, else
     SANDBOX_PYTHON, else its shebang."""
@@ -39,7 +47,7 @@ def git(*args, cwd=None, check=True):
     """Run git as a fixture would, with a fixed identity for commits."""
     return subprocess.run(
         ["git", "-c", "user.name=Fixture", "-c", "user.email=fixture@example.com", *args],
-        cwd=cwd, check=check, capture_output=True, text=True,
+        cwd=cwd, check=check, capture_output=True, text=True, env=environ_without_git(),
     )
 
 

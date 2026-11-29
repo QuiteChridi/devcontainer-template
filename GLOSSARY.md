@@ -28,12 +28,24 @@ _Avoid_: launcher, alias, wrapper
 A copy of the template config inside the workspace, where the sandbox may propose changes. It has no effect until a human reviews it on the host and merges it into the template config.
 _Avoid_: staging, working copy, src config
 
+**Core**:
+The part of the template config that the template owns and `sandbox update` overwrites: everything in `.devcontainer/` but the optional features and the per-repo overrides. Only the repo's `"name"` survives an update.
+_Avoid_: base config, master
+
+**Optional feature**:
+A template-owned local devcontainer Feature in `.devcontainer/features/<name>/`. Core never lists it; a repo turns it on with one `dependsOn` entry in its per-repo overrides.
+_Avoid_: plugin, add-on, extension
+
+**Per-repo overrides**:
+The repo-owned local Feature `.devcontainer/local/`, which core always enables. It holds the repo's sandbox changes (optional features, packages, env vars, mounts, hooks). `sandbox update` creates it once from the template's `skeleton/local/` and never changes it.
+_Avoid_: local config, customizations, overlay
+
 **Template version**:
-The template commit a repo's copy of the template config was last updated to, recorded by `sandbox update` in `.devcontainer/.template-version`. It is the base of the next update's three-way merge.
+The template commit a repo's copy of the template config was last updated to, recorded by `sandbox update` in `.devcontainer/.template-version`. Update compares core and the optional features against it to refuse local edits.
 _Avoid_: lock file, pin
 
 **Sandbox check**:
-The verification that the sandbox's guarantees hold. Its in-sandbox part (`.devcontainer/check-sandbox.py`) is the launcher-agnostic way to tell whether anything leaked; its host-side part, run by the sandbox command, checks what can't be seen from inside, such as published ports.
+The verification that the sandbox's guarantees hold. Its in-sandbox part (`.devcontainer/check-sandbox.py`) is the launcher-agnostic way to tell whether anything leaked. An enabled optional feature or the per-repo overrides may widen what it allows only through declared data (their `sandbox-check.json`), and may add checks of their own that can only fail, never relax a core check. Its host-side part, run by the sandbox command, checks what can't be seen from inside, such as published ports.
 _Avoid_: test, health check
 
 **Forward**:

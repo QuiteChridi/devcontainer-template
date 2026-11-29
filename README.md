@@ -27,8 +27,9 @@ Prerequisites:
        claude() { sandbox claude "$@"; }
        agy() { sandbox agy "$@"; }
 
-3. In your repo, run `sandbox update`. It shows the template config it will add and asks before writing it. Commit it.
-4. Run `sandbox claude` (or `sandbox agy`). The first run builds the container, runs the sandbox check, and starts the agent only if the check passes.
+3. In your repo, run `sandbox update`. It shows the template config it will add and asks before writing it.
+4. A fresh sandbox has no agent or tool. Enable the ones you need, such as `claude`, in `.devcontainer/local/devcontainer-feature.json` ([optional features](docs/how-to/change-the-config.md#enable-an-optional-feature)). Commit.
+5. Run `sandbox claude` (or `sandbox agy`). The first run builds the container, runs the sandbox check, and starts the agent only if the check passes.
 
 Commit inside the sandbox, push from the host. One repo per sandbox.
 

@@ -3,7 +3,9 @@
 # Asserts the sandbox properties this template is meant to give you.
 
 import sys
+import collections
 import fnmatch
+import json
 import os
 import pwd
 import re
@@ -21,6 +23,27 @@ RUNTIME_TMPFS_ROOT = re.compile(r"/(containers/overlay-containers|crun)/")
 NAMED_VOLUME_ROOT = re.compile(r"/volumes/[^/]+/_data$")
 # Docker's container network files, bind-mounted from its own storage.
 DOCKER_NETWORK_FILES = {"/etc/resolv.conf", "/etc/hostname", "/etc/hosts"}
+
+# The per-repo overrides in .devcontainer/, a local Feature that enables the
+# optional features through its "dependsOn".
+LOCAL = "local"
+
+# A mount that a sandbox-check.json declares: its target, its type ("volume"
+# or "bind"), whether it's read-only, and the folder that declares it
+# (relative to .devcontainer/).
+Mount = collections.namedtuple("Mount", ["target", "type", "readonly", "declared_by"])
+
+# What one sandbox-check.json declares: its mounts (Mount), the names of the
+# CLIs whose git credential helper is allowed, and the targets of its mounts
+# that replace another feature's mount there ("overrides": true).
+Declaration = collections.namedtuple("Declaration", ["mounts", "credential_helpers", "overrides"])
+SANDBOX_CHECK_KEYS = ("mounts", "credential_helpers")
+COMMAND_NAME = re.compile(r"^[A-Za-z0-9._-]+$")
+
+# What local/ and a feature may declare, and their own check, run as a
+# separate process.
+SANDBOX_CHECK = "sandbox-check.json"
+FEATURE_CHECK = "check.py"
 
 # Env vars that forward git or SSH authentication from the host: the SSH agent,
 # askpass helpers, the IDE's IPC channels and tracker tokens. Tracker logins live
@@ -51,12 +74,14 @@ def mounts(mountinfo):
             yield fields[3], fields[4], fields[fields.index("-", 6) + 1], fields[5].split(",")
 
 
-def unexpected_host_mounts(mountinfo, workspace, devcontainer_dir, home):
+def unexpected_host_mounts(mountinfo, workspace, devcontainer_dir, home, declared=()):
     """Every mount point that is backed by a host filesystem and isn't one of the
-    deliberate mounts. Pseudo filesystems, the container's own overlay root,
-    Podman/crun runtime tmpfs files and Docker's network files are not host data."""
-    deliberate = {workspace, devcontainer_dir, home + "/.claude", home + "/.config/gh", home + "/.config/glab-cli",
-                  home + "/.gemini", home + "/.gemini/GEMINI.md", home + "/.gemini/config/skills"}
+    deliberate mounts: the core ones (the workspace and .devcontainer/) and
+    the <declared> ones (see declared_mounts). Pseudo filesystems, the
+    container's own overlay root, Podman/crun runtime tmpfs files and Docker's
+    network files are not host data."""
+    deliberate = {workspace, devcontainer_dir}
+    deliberate.update(mount.target for mount in declared)
     found = []
     for root, mount_point, fstype, _ in mounts(mountinfo):
         if mount_point in deliberate or mount_point in DOCKER_NETWORK_FILES or fstype in PSEUDO_FS:
@@ -69,16 +94,194 @@ def unexpected_host_mounts(mountinfo, workspace, devcontainer_dir, home):
     return found
 
 
-def is_named_volume(mountinfo, mount_point):
-    """The deliberate non-workspace mounts must come from named volumes, not bind
-    mounts of host directories."""
-    return any(m == mount_point and NAMED_VOLUME_ROOT.search(root) is not None
-               for root, m, _, _ in mounts(mountinfo))
+def matches_declaration(mountinfo, mount):
+    """The mount at a declared target has the declared properties: a named
+    volume or a bind, read-only or writable. Of several mounts at the target,
+    the last one is the one that is visible."""
+    found = [(root, options) for root, m, _, options in mounts(mountinfo) if m == mount.target]
+    if not found:
+        return False
+    root, options = found[-1]
+    is_volume = NAMED_VOLUME_ROOT.search(root) is not None
+    return is_volume == (mount.type == "volume") and ("ro" in options) == mount.readonly
 
 
-def is_read_only_mount(mountinfo, mount_point):
-    """The host files mounted into the sandbox must be mounted read-only."""
-    return any(m == mount_point and "ro" in options for _, m, _, options in mounts(mountinfo))
+def read_json(path):
+    """Strict JSON: the devcontainers CLI may not take comments in Feature
+    metadata, and the sandbox command reads it with json."""
+    try:
+        with open(path) as f:
+            text = f.read()
+    except FileNotFoundError:
+        raise ValueError("{}: no such file".format(path))
+    try:
+        return json.loads(text)
+    except ValueError:
+        raise ValueError("{}: not valid JSON".format(path))
+
+
+def enabled_features(devcontainer_dir):
+    """The folders of local/ and of every local Feature reachable from it
+    through dependsOn, in that order. Like
+    the devcontainers CLI, a local dependsOn path is relative to the folder of
+    devcontainer.json; registry Features are skipped (they declare no mounts).
+    Raises ValueError, naming the file, on missing or malformed metadata, a
+    "dependsOn" that isn't an object or a local Feature outside
+    .devcontainer/. enabled_local_features in bin/sandbox has the same rules:
+    keep the two in step (ADR 0002 rules out a shared module)."""
+    root = os.path.abspath(devcontainer_dir)
+    found, todo = [], [os.path.join(root, LOCAL)]
+    while todo:
+        folder = todo.pop(0)
+        if folder in found:
+            continue
+        found.append(folder)
+        metadata_path = os.path.join(folder, "devcontainer-feature.json")
+        metadata = read_json(metadata_path)
+        if not isinstance(metadata, dict):
+            raise ValueError("{}: must be an object".format(metadata_path))
+        depends_on = metadata.get("dependsOn", {})
+        if not isinstance(depends_on, dict):
+            raise ValueError('{}: "dependsOn" must be an object'.format(metadata_path))
+        for ref in depends_on:
+            if not ref.startswith(("./", "../")):
+                continue
+            dep = os.path.normpath(os.path.join(root, ref))
+            if not dep.startswith(root + os.sep):
+                raise ValueError('{}: dependsOn "{}" is outside {}'.format(metadata_path, ref, root))
+            todo.append(dep)
+    return found
+
+
+def read_sandbox_check(path, declared_by):
+    """The Declaration of the sandbox-check.json at <path>, of the folder
+    <declared_by>. Raises ValueError with every problem of the file, one per
+    line."""
+    data = read_json(path)
+    if not isinstance(data, dict):
+        raise ValueError("{}: must be an object".format(path))
+    problems = ['unknown key "{}"'.format(key) for key in data if key not in SANDBOX_CHECK_KEYS]
+    helpers = data.get("credential_helpers", [])
+    if not isinstance(helpers, list) or not all(
+            isinstance(name, str) and COMMAND_NAME.match(name) for name in helpers):
+        problems.append('"credential_helpers" must be a list of command names')
+    mounts = data.get("mounts", [])
+    if not isinstance(mounts, list):
+        problems.append('"mounts" must be a list')
+        mounts = []
+    declared, overrides = [], []
+    for number, mount in enumerate(mounts, 1):
+        if not isinstance(mount, dict):
+            problems.append("mount {} must be an object".format(number))
+            continue
+        found = ['unknown key "{}"'.format(key) for key in mount
+                 if key not in ("target", "type", "readonly", "overrides")]
+        target, kind, readonly = mount.get("target"), mount.get("type"), mount.get("readonly", False)
+        overrides_other = mount.get("overrides", False)
+        if not isinstance(target, str) or not target.startswith("/"):
+            found.append('"target" must be an absolute path')
+        if kind not in ("volume", "bind"):
+            found.append('"type" must be "volume" or "bind"')
+        if not isinstance(readonly, bool):
+            found.append('"readonly" must be true or false')
+        if not isinstance(overrides_other, bool):
+            found.append('"overrides" must be true or false')
+        problems += ["mount {}: {}".format(number, problem) for problem in found]
+        declared.append(Mount(target, kind, readonly, declared_by))
+        if overrides_other is True:
+            overrides.append(target)
+    if problems:
+        raise ValueError("\n".join("{}: {}".format(path, problem) for problem in problems))
+    return Declaration(declared, helpers, overrides)
+
+
+def declarations(devcontainer_dir):
+    """The Declaration of each sandbox-check.json that local/ and the optional
+    features it enables have. Raises ValueError, naming the file, if one of
+    the files can't be read."""
+    root = os.path.abspath(devcontainer_dir)
+    found = []
+    for folder in enabled_features(root):
+        path = os.path.join(folder, SANDBOX_CHECK)
+        if os.path.exists(path):
+            found.append(read_sandbox_check(path, os.path.relpath(folder, root)))
+    return found
+
+
+def declared_mounts(devcontainer_dir):
+    """The mounts (Mount) that local/ and the optional features it enables
+    declare. A mount declared with "overrides" replaces the other declaration
+    at its target, like the devcontainers CLI keeps one mount per target.
+    Raises ValueError, naming the file, if one of the files can't be read, or
+    naming the target, if two declarations share it without one overriding."""
+    found = declarations(devcontainer_dir)
+    overriding = overriders(found)
+    declared = [mount for declaration in found for mount in declaration.mounts
+                if overriding.get(mount.target, mount.declared_by) == mount.declared_by]
+    by_target = {}
+    for mount in declared:
+        if mount.target in by_target:
+            raise ValueError("{} is declared more than once: by {} and {}".format(
+                mount.target, by_target[mount.target], mount.declared_by))
+        by_target[mount.target] = mount.declared_by
+    return declared
+
+
+def overriders(found):
+    """Which folder overrides each overridden target, of the Declarations
+    <found>. Raises ValueError, naming the target, if two folders do."""
+    by_target = {}
+    for declaration in found:
+        for mount in declaration.mounts:
+            if mount.target not in declaration.overrides:
+                continue
+            if mount.target in by_target:
+                raise ValueError("{} is overridden more than once: by {} and {}".format(
+                    mount.target, by_target[mount.target], mount.declared_by))
+            by_target[mount.target] = mount.declared_by
+    return by_target
+
+
+def declared_credential_helpers(devcontainer_dir):
+    """The CLIs whose git credential helper local/ and the optional features
+    it enables allow, sorted."""
+    return sorted({name for declaration in declarations(devcontainer_dir)
+                   for name in declaration.credential_helpers})
+
+
+def feature_check(path, label):
+    """The output lines of the own check at <path> (named <label>), run as a
+    separate process so it can't change the core checks. A non-zero exit adds
+    a FAIL line."""
+    r = subprocess.run([sys.executable, path], stdin=subprocess.DEVNULL, stdout=subprocess.PIPE,
+                       timeout=60, universal_newlines=True)
+    lines = r.stdout.splitlines()
+    if r.returncode != 0:
+        lines.append("FAIL  {} exited with {}".format(label, r.returncode))
+    return lines
+
+
+def print_feature_checks(paths, devcontainer_dir):
+    """Run the own checks at <paths> and print their lines; return the FAIL
+    lines."""
+    failed = []
+    for path in paths:
+        label = os.path.relpath(path, devcontainer_dir)
+        try:
+            lines = feature_check(path, label)
+        except (OSError, subprocess.SubprocessError) as e:
+            lines = ["FAIL  {} couldn't run: {}".format(label, e)]
+        for text in lines:
+            print(text, flush=True)
+        failed += [text for text in lines if text.startswith("FAIL")]
+    return failed
+
+
+def feature_checks(devcontainer_dir):
+    """The paths of the own checks of local/ and the optional features it
+    enables, in that order."""
+    found = (os.path.join(folder, FEATURE_CHECK) for folder in enabled_features(devcontainer_dir))
+    return [path for path in found if os.path.isfile(path)]
 
 
 def git_config(workspace, *args):
@@ -97,13 +300,14 @@ def gitconfig_has_no_host_settings(workspace):
     return not any(HOST_GIT_SETTING.match(key) for key in keys)
 
 
-def credential_helpers_are_tracker_clis(workspace):
+def credential_helpers_are_declared(workspace, credential_helpers):
     """Every credential helper in any git config scope, URL-scoped ones included,
-    must be empty (resets the list) or exactly the container's gh or glab, which
-    only hand out the token from their own login volume. Anything else, such as
-    an IDE's forwarding helper, could reach host credentials."""
+    must be empty (resets the list) or exactly the helper of one of the CLIs in
+    <credential_helpers> (such as gh, which only hands out the token from its own login
+    volume). Anything else, such as an IDE's forwarding helper, could reach host
+    credentials."""
     allowed = {""}
-    for cli in ["gh", "glab"]:
+    for cli in credential_helpers:
         allowed.add("!{} auth git-credential".format(cli))
         path = shutil.which(cli)
         if path:
@@ -221,11 +425,23 @@ def main():
         if not ok:
             failed.append(description)
 
-    def host_mounts():
-        return unexpected_host_mounts(read_mountinfo(), workspace, devcontainer_dir, home)
+    # What local/ and its features declare (sandbox-check.json) and their own
+    # checks. Without local/ there are none.
+    has_local = os.path.isdir(os.path.join(devcontainer_dir, LOCAL))
+    declared, credential_helpers, own_checks, declaration_error = [], [], [], None
+    if has_local:
+        try:
+            declared = declared_mounts(devcontainer_dir)
+            credential_helpers = declared_credential_helpers(devcontainer_dir)
+            own_checks = feature_checks(devcontainer_dir)
+        except (ValueError, OSError) as e:
+            declaration_error = str(e)
 
-    def named_volume(mount_point):
-        return lambda: is_named_volume(read_mountinfo(), mount_point)
+    def host_mounts():
+        return unexpected_host_mounts(read_mountinfo(), workspace, devcontainer_dir, home, declared)
+
+    def shown(path):
+        return "~" + path[len(home):] if home and path.startswith(home + "/") else path
 
     # Sandbox runs in a user namespace, mapped to the host user. Docker usually
     # runs rootful without one; there only the user is checked.
@@ -240,31 +456,34 @@ def main():
     # Host files are not visible
     check("no host ~/.ssh", lambda: not os.path.exists(home + "/.ssh"))
     check("git config has no include/ssh/askpass settings", lambda: gitconfig_has_no_host_settings(workspace))
-    check("only workspace, .devcontainer, ~/.claude, ~/.gemini and tracker logins are mounted",
+    check("only workspace, .devcontainer and declared mounts are mounted",
           lambda: not host_mounts())
 
     # Credentials are not forwarded
     check("no forwarded auth env vars (SSH agent, askpass, IDE IPC, tokens)", no_forwarded_auth_env)
     check("no forwarded auth sockets in /tmp", no_forwarded_auth_sockets)
-    check("git credential helpers are only gh/glab", lambda: credential_helpers_are_tracker_clis(workspace))
+    check(("git credential helpers are only the declared ones: " + ", ".join(credential_helpers))
+          if credential_helpers else "no git credential helpers",
+          lambda: credential_helpers_are_declared(workspace, credential_helpers))
 
     # Container config is protected
     check(".devcontainer is read-only", lambda: devcontainer_is_read_only(devcontainer_dir))
 
-    # Claude state is in the volume
-    check("~/.claude is a named volume", named_volume(home + "/.claude"))
-    check("CLAUDE_CONFIG_DIR is set", lambda: os.environ.get("CLAUDE_CONFIG_DIR", "") == home + "/.claude")
-    check("~/.claude is writable", lambda: os.access(home + "/.claude", os.W_OK))
+    # Each declared mount has its declared properties
+    if has_local:
+        check("sandbox-check.json of local/ and its features is valid", lambda: declaration_error is None)
+        for problem in (declaration_error or "").splitlines():
+            print("      " + problem)
+    for mount in declared:
+        check("{} is a {} {} (declared by {})".format(
+            shown(mount.target), "read-only" if mount.readonly else "writable",
+            "named volume" if mount.type == "volume" else "bind", mount.declared_by),
+            lambda mount=mount: matches_declaration(read_mountinfo(), mount))
+        if not mount.readonly:
+            check("{} is writable (declared by {})".format(shown(mount.target), mount.declared_by),
+                  lambda mount=mount: os.access(mount.target, os.W_OK))
 
-    # Antigravity state is in its volume; the host rules and skills are read-only
-    check("~/.gemini is a named volume", named_volume(home + "/.gemini"))
-    check("~/.gemini is writable", lambda: os.access(home + "/.gemini", os.W_OK))
-    for path in ("/.gemini/GEMINI.md", "/.gemini/config/skills"):
-        check("~" + path + " is read-only", lambda path=path: is_read_only_mount(read_mountinfo(), home + path))
-
-    # Tracker logins are in their volumes
-    check("~/.config/gh is a named volume", named_volume(home + "/.config/gh"))
-    check("~/.config/glab-cli is a named volume", named_volume(home + "/.config/glab-cli"))
+    failed += print_feature_checks(own_checks, devcontainer_dir)
 
     # Name what tripped the mount check, so a FAIL is actionable.
     try:
