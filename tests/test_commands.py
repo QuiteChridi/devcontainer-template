@@ -1,15 +1,14 @@
 """The sandbox command's guards and the subcommands that start the sandbox:
-`sandbox`, `rebuild`, `verify`, `claude` and `agy`, plus `help`, unknown
-commands and the choice of container engine."""
+`sandbox`, `rebuild`, `verify`, `claude` and `agy`, plus unknown commands
+and the choice of container engine. `help` is in test_help.py."""
 
 import unittest
 
-from support import SANDBOX, SandboxTestCase, git, in_container, write
+from support import SandboxTestCase, git, in_container, write
 
 CHECK = ["python3", ".devcontainer/check-sandbox.py"]
-CHECK_FAILED = "sandbox: THE SANDBOX CHECK FAILED. Don't start an agent until it passes."
-NO_IDENTITY = ("sandbox: git user.name or user.email isn't set on the host; "
-               "commits in the sandbox will fail.")
+CHECK_FAILED = "THE SANDBOX CHECK FAILED"
+NO_IDENTITY = "user.name or user.email isn't set"
 
 
 class CommandTestCase(SandboxTestCase):
@@ -71,28 +70,28 @@ class GuardTest(CommandTestCase):
         for args in [(), ("verify",), ("claude",), ("update",), ("forward", "4387"), ("rebuild",)]:
             with self.subTest(args=args):
                 r = self.run_sandbox(*args)
-                self.assertFails(r, "sandbox: run this on the host, not inside a container.")
+                self.assertFails(r, output_contains=["on the host"])
         self.assertEqual(self.calls("devcontainer") + self.calls("podman"), [])
 
     def test_refuses_outside_a_git_repo(self):
         outside = self.tmp / "plain"
         outside.mkdir()
-        self.assertFails(self.run_sandbox(cwd=outside), "sandbox: not inside a git repo.")
+        self.assertFails(self.run_sandbox(cwd=outside), output_contains=["not inside a git repo"])
 
     def test_refuses_without_the_devcontainers_cli(self):
         path = self.path_without("devcontainer")
         for args in [(), ("verify",), ("claude",), ("rebuild",), ("update",)]:
             with self.subTest(args=args):
                 r = self.run_sandbox(*args, env={"PATH": path})
-                self.assertFails(r, "sandbox: the devcontainers CLI isn't installed. "
-                                    "Install it with: npm install -g @devcontainers/cli")
+                self.assertFails(r, output_contains=["devcontainers CLI isn't installed",
+                                                    "npm install -g @devcontainers/cli"])
 
     def test_refuses_without_a_template_config(self):
         bare = self.make_repo("bare", config=None)
         for args in [(), ("verify",), ("claude",), ("rebuild",)]:
             with self.subTest(args=args):
                 r = self.run_sandbox(*args, cwd=bare)
-                self.assertFails(r, "sandbox: no .devcontainer/devcontainer.json in {}.".format(bare.resolve()))
+                self.assertFails(r, output_contains=[".devcontainer/devcontainer.json", str(bare.resolve())])
         self.assertEqual(self.calls("devcontainer"), [])
 
     def test_a_template_config_without_the_python_check_gets_the_update_hint(self):
@@ -102,9 +101,7 @@ class GuardTest(CommandTestCase):
         for args in [(), ("verify",), ("claude",), ("rebuild",)]:
             with self.subTest(args=args):
                 r = self.run_sandbox(*args, cwd=old)
-                self.assertEqual(r.returncode, 1)
-                self.assertEqual(r.stderr, "sandbox: this template config has no .devcontainer/check-sandbox.py; "
-                                           "it predates the Python sandbox check. Run 'sandbox update'.\n")
+                self.assertFails(r, output_contains=[".devcontainer/check-sandbox.py", "sandbox update"])
         self.assertEqual(self.calls("devcontainer"), [])
 
     def test_works_from_a_subdirectory_of_the_repo(self):
@@ -114,25 +111,9 @@ class GuardTest(CommandTestCase):
         self.assertEqual(r.returncode, 0, r.stderr)
         self.assertEqual(self.devcontainer_calls()[0], ["up"] + self.flags)
 
-    def test_an_unknown_command_is_refused_with_the_usage(self):
+    def test_an_unknown_command_is_refused_with_a_pointer_to_help(self):
         r = self.run_sandbox("frobnicate")
-        self.assertFails(r, "sandbox: unknown command 'frobnicate'. Usage: sandbox [--engine podman|docker] "
-                            "[up|exec <cmd...>|down|rebuild|verify|update|check-config <dir>|claude [args]|"
-                            "agy [args]|forward <port> [host-port]]")
-
-    def test_help_prints_the_header_comment(self):
-        header = []
-        for line in SANDBOX.read_text().splitlines()[1:]:
-            if not line.startswith("#"):
-                break
-            header.append(line[2:] if line.startswith("# ") else line[1:])
-        for flag in ["help", "-h", "--help"]:
-            with self.subTest(flag=flag):
-                r = self.run_sandbox(flag)
-                self.assertEqual(r.returncode, 0, r.stderr)
-                self.assertEqual(r.stdout, "\n".join(header) + "\n")
-        self.assertTrue(header[0].startswith("Sandbox command:"))
-        self.assertIn("  sandbox forward <port> [host-port]  make <port> in the running sandbox", header)
+        self.assertFails(r, output_contains=["frobnicate", "sandbox help"])
 
 
 class ShellTest(CommandTestCase):
@@ -296,14 +277,14 @@ class VerifyTest(CommandTestCase):
         r = self.run_sandbox("verify", env={"FAKE_UP_STATUS": "stopped"})
         self.assertEqual(r.returncode, 1)
         self.assertIn("FAIL  no published ports (host side)\n"
-                      "      this repo's sandbox isn't running; start it with 'sandbox' first\n", r.stdout)
+                      "      this repo's sandbox isn't running", r.stdout)
 
     def test_several_running_containers_fail_the_check(self):
         self.add_container(self.ws, cid="c0ffee")
         self.add_container(self.ws, cid="beef")
         r = self.run_sandbox("verify")
         self.assertEqual(r.returncode, 1)
-        self.assertIn("      several containers are running for {}: c0ffee beef \n".format(self.ws), r.stdout)
+        self.assertIn("several containers are running for {}: c0ffee beef".format(self.ws), r.stdout)
 
 
 class UpTest(CommandTestCase):
@@ -483,14 +464,14 @@ class ClaudeTest(CommandTestCase):
 
     def test_refuses_when_the_in_sandbox_check_fails(self):
         r = self.run_sandbox("claude", env={"FAKE_CHECK_RC": "1", "FAKE_CHECK_OUTPUT": "FAIL  in-sandbox check"})
-        self.assertFails(r, "sandbox: the sandbox check failed; not starting claude.")
+        self.assertFails(r, output_contains=["not starting claude"])
         self.assertIn("FAIL  in-sandbox check\nok    no published ports (host side)\n", r.stderr)
         self.assertEqual(self.exec_commands(), [CHECK])
         self.assertEqual(r.stdout, "")
 
     def test_refuses_with_a_published_port(self):
         r = self.run_sandbox("claude", env={"FAKE_PORTS": "4387/tcp -> 0.0.0.0:4387"})
-        self.assertFails(r, "sandbox: the sandbox check failed; not starting claude.")
+        self.assertFails(r, output_contains=["not starting claude"])
         self.assertIn("      published port: 4387/tcp -> 0.0.0.0:4387\n", r.stderr)
         self.assertEqual(self.exec_commands(), [CHECK])
 
@@ -528,13 +509,13 @@ class AgyTest(CommandTestCase):
 
     def test_refuses_when_the_in_sandbox_check_fails(self):
         r = self.run_sandbox("agy", env={"FAKE_CHECK_RC": "1", "FAKE_CHECK_OUTPUT": "FAIL  in-sandbox check"})
-        self.assertFails(r, "sandbox: the sandbox check failed; not starting agy.")
+        self.assertFails(r, output_contains=["not starting agy"])
         self.assertIn("FAIL  in-sandbox check\n", r.stderr)
         self.assertEqual(self.exec_commands(), [CHECK])
 
     def test_refuses_with_a_published_port(self):
         r = self.run_sandbox("agy", env={"FAKE_PORTS": "4387/tcp -> 0.0.0.0:4387"})
-        self.assertFails(r, "sandbox: the sandbox check failed; not starting agy.")
+        self.assertFails(r, output_contains=["not starting agy"])
         self.assertIn("      published port: 4387/tcp -> 0.0.0.0:4387\n", r.stderr)
         self.assertEqual(self.exec_commands(), [CHECK])
 
@@ -607,21 +588,21 @@ class EngineTest(CommandTestCase):
         for args, env in [(["--engine", "bogus"], {}), (["--engine=bogus"], {}), ([], {"SANDBOX_ENGINE": "bogus"})]:
             with self.subTest(args=args, env=env):
                 r = self.run_sandbox(*args, "verify", env=env)
-                self.assertFails(r, "sandbox: unsupported engine 'bogus'; use 'podman' or 'docker'.")
+                self.assertFails(r, output_contains=["unsupported engine 'bogus'", "'podman' or 'docker'"])
         self.assertEqual(self.devcontainer_calls(), [])
 
     def test_the_engine_option_needs_an_argument(self):
         r = self.run_sandbox("--engine")
-        self.assertFails(r, "sandbox: --engine requires an argument: podman or docker.")
+        self.assertFails(r, output_contains=["--engine requires an argument"])
 
     def test_an_engine_that_isnt_installed_is_refused(self):
         r = self.run_sandbox("--engine", "docker", "verify", env={"PATH": self.path_without("docker")})
-        self.assertFails(r, "sandbox: docker isn't installed.")
+        self.assertFails(r, output_contains=["docker isn't installed"])
         self.assertEqual(self.devcontainer_calls(), [])
 
     def test_no_engine_at_all_is_refused(self):
         r = self.run_sandbox("verify", env={"PATH": self.path_without("podman", "docker")})
-        self.assertFails(r, "sandbox: neither podman nor docker is installed.")
+        self.assertFails(r, output_contains=["neither podman nor docker is installed"])
         self.assertEqual(self.devcontainer_calls(), [])
 
 

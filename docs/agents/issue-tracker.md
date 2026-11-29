@@ -4,31 +4,102 @@ Issues and specs for this repo live as GitLab issues. Use the [`glab`](https://g
 
 ## Conventions
 
-- **Create an issue**: `glab issue create --title "..." --description "..."`. Use a heredoc for multi-line descriptions. Pass `--description -` to open an editor.
-- **Read an issue**: `glab issue view <number> --comments`. Use `-F json` for machine-readable output.
-- **List issues**: `glab issue list -O json` with appropriate `--label` filters.
-- **Comment on an issue**: `glab issue note <number> --message "..."`. GitLab calls comments "notes".
-- **Apply / remove labels**: `glab issue update <number> --label "..."` / `--unlabel "..."`. Multiple labels can be comma-separated or by repeating the flag.
-- **Close**: `glab issue close <number>`. `glab issue close` does not accept a closing comment, so post the explanation first with `glab issue note <number> --message "..."`, then close.
-- **Merge requests**: GitLab calls PRs "merge requests". Use `glab mr create`, `glab mr view`, `glab mr note`, etc., the same shape as `gh pr ...` with `mr` in place of `pr` and `note`/`--message` in place of `comment`/`--body`.
+- **Create an issue**: `glab issue create --title "..." --description-file <file>` (`--description-file -` reads stdin; `--no-editor` keeps it non-interactive). `--label` and `--milestone` set both at creation.
+- **Read an issue**: `glab issue view <n> --comments`; `-F json` gives a machine-readable body.
+- **List issues**: `glab issue list -O json` — the long form `--output json` is unambiguous (`glab mr list` spells the same flag `-F json`, `glab label list` only accepts `--output`).
+- **Comment on an issue**: `glab issue note <n> --message "..."` — GitLab calls comments "notes".
+- **Apply / remove labels**: `glab issue update <n> --label "..."` / `--unlabel "..."`.
+- **Assign**: `glab issue update <n> --assignee @me`; `--unassign` clears the field.
+- **Milestone**: `glab issue update <n> --milestone "<title>"` — the flag takes the milestone **title**. A numeric id is accepted without an error and changes nothing.
+- **Close**: `glab issue close <n>`. It takes no closing comment: post the explanation as a note first, then close.
+- **Merge requests**: `glab mr create|view|note|update`, with `--draft`, `--reviewer`, `--assignee @me`, `--description-file`. GitLab calls pull requests "merge requests".
+- **Raw API**, whenever no subcommand exists: `glab api <path>` with the same REST path and query, e.g. `glab api "projects/:id/issues?state=opened"` (`:id` resolves to the current project). `-X` sets the method, `-f key=value` adds a string field, `-F key=value` an inferred-type one. On `issue view` / `mr view` the same `-F json` means *output format* instead — read the subcommand's `--help` before reusing a flag.
 
-Infer the repo from `git remote -v`; `glab` does this automatically when run inside a clone.
+## The two surfaces
 
-## Merge requests as a triage surface
+**MRs as a request surface: no.** _(Permanent. `/triage` reads this flag and it is the mechanical reason triage never enters MR land; do not set it to `yes`.)_
 
-**MRs as a request surface: no.** _(Set to `yes` if this repo treats external merge requests as feature requests; `/triage` reads this flag.)_
+- **Issues are human land.** The `state::`, `kind::` and `wayfinder::` labels and the triage state machine live here and nowhere else.
+- **MRs are agent land.** Their labels are `agent::` plus the interim `taken` lease; everything else is comments and assignees. Matt's tracker vocabulary never appears on an MR, and no pipeline keys off an issue label.
+- One handoff, one direction: an issue reaches `state::ready-for-agent`, an agent takes it, and the MR it opens closes that issue. Nothing flows back but the closing link.
 
-When set to `yes`, MRs run through the same labels and states as issues, using the `glab mr` equivalents:
+## Labels
 
-- **Read an MR**: `glab mr view <number> --comments` and `glab mr diff <number>` for the diff.
-- **List external MRs for triage**: `glab mr list -F json`, then keep only MRs whose author is not a project member/owner (a contributor's MR, not a maintainer's in-flight work).
-- **Comment / label / close**: `glab mr note`, `glab mr update --label`/`--unlabel`, `glab mr close`.
+Scoped families (`key::value`). The mapping to the canonical role names Matt's skills speak lives in
+`docs/agents/triage-labels.md`; that file is the one place the two spellings differ.
 
-Unlike GitHub, GitLab numbers issues and MRs separately, so `#42` is unambiguous once you know which surface the maintainer means.
+| Family | Values | Surface |
+| --- | --- | --- |
+| `state::` | `needs-triage`, `needs-discussion`, `needs-info`, `ready-for-agent`, `ready-for-human`, `wontfix` | issue |
+| `kind::` | `bug`, `enhancement` | issue |
+| `wayfinder::` | `map`, `research`, `prototype`, `grilling`, `task` | issue |
+| `agent::` | `working`, `review`, `blocked`, `done`, `testing` | MR |
+| `breaking-change` | unscoped, informational | issue or MR |
+| `taken` | unscoped MR lease, merkur only | MR |
+
+- An issue carries at most one `state::`, one `kind::` and one `wayfinder::`; an MR carries `agent::`
+  and `taken`. No `agent::` on an issue; no `state::`, `kind::` or `wayfinder::` on an MR.
+- **`breaking-change` and `taken` are deliberately unscoped**, because neither is a workflow step:
+  `taken` is an MR lease and `breaking-change` is informational. An unscoped label never strips a
+  scoped one, so they sit beside a `state::` label — every workflow step lives in `state::`.
+- **A `wayfinder::` ticket never carries a `state::` label.** Tickets are decisions, not implementation work.
+- **Apply state labels one at a time.** A scoped label replaces the previous one of its scope only in a
+  separate write: one `--label` call naming two labels of one scope leaves both (probed 27.11.2026), so
+  unlabel the old state explicitly or send the new one alone.
+- `wont do` (`#dc143c`) is retired into `state::wontfix`, which keeps the colour.
+
+### Creating the labels (detect, then create — idempotent)
+
+`glab label create` fails with `409 Label already exists`, and a label may exist already because the
+**group** provides it. So list both and create only what neither list has:
+
+```sh
+glab label list --output json | jq -r '.[].name'
+ns=$(glab api projects/:id | jq -r '.namespace.kind + " " + (.namespace.id|tostring)')
+case "$ns" in
+  "group "*) gid=${ns#group }; glab api "groups/$gid/labels?per_page=100" | jq -r '.[].name' ;;
+  *) echo "personal namespace: no group labels reach this project" ;;
+esac
+# then, for each name in neither list:
+glab label create --name "state::needs-triage" --description "Maintainer needs to evaluate this issue"
+```
+
+- Run it twice: the second run must create nothing. That is the test that the step is idempotent.
+- Never fail on an existing label; never duplicate a `::` label with an unscoped variant; never create labels at group level from a repo setup — group-level sets are the owner's decision.
+
+## Issue rules
+
+- **`Blocked by: #12, #15` is line 1 of the description**, present only when a blocker exists — its absence means unblocked. It *is* the dependency graph: native blocking links are unavailable on our tier (`403 Blocked issues not available for current license`).
+- **Agents read issue state before starting**, including every issue named on the `Blocked by` line. An issue whose blocker is still open is not takeable, whatever the labels or the assignee say.
+- **Assignment is ownership** — the permission to work and the claim on the item. There is no lease on issues.
+- **A human-supervised session may label an issue `state::ready-for-agent` directly**, because the human approved it in the session: that is what `/to-spec` and `/to-tickets` do with the breakdown they just walked through.
+- **An issue an autonomous agent opens on its own initiative gets no assignee and `state::needs-triage`**, because no human has seen it yet. The agent never sets any other state — in particular it never decides that something needs a discussion. It then stops: no branch, no MR.
+- **`state::needs-discussion` is the parallel parking state to `state::needs-triage`**, and only a
+  human sets it: the item needs a decision the maintainer cannot make alone, so nothing proceeds — no
+  spec, no tickets, no branch, no MR. It is for repos where more than one human works. The way out is
+  always the same: record the decision as a note and move the issue back to `state::needs-triage`.
+- **The issue says what and why, never how.** Implementation steps, code-level design and progress belong to the MR.
+- **Agents do not comment on issues.** Everything worth reading about the implementation goes into the MR, which is read for exactly that.
+- Issue and MR numbers are separate sequences; a bare `#42` is ambiguous unless the surface is named.
+
+## Milestones: one umbrella per multi-issue spec
+
+A wayfinder map, or a spec that `/to-tickets` splits into several issues, gets a **project milestone**
+carrying the spec's title, and the map issue plus its child tickets are assigned to it. The issue
+stays the artifact; the milestone is the umbrella on top.
+
+```sh
+glab api -X POST "projects/:id/milestones" -f title="<spec title>" -f description="<one line>"
+glab issue update <n> --milestone "<spec title>"      # title, not the numeric id
+```
+
+- Project milestones only (probed 27.11.2026): a group milestone also answers `201`, but the club
+  keeps milestones per project, so a map never spans repos — and our tier has no cross-repo
+  aggregation anyway.
 
 ## When a skill says "publish to the issue tracker"
 
-Create a GitLab issue.
+Create a GitLab issue with `glab issue create`.
 
 ## When a skill says "fetch the relevant ticket"
 
@@ -38,9 +109,11 @@ Run `glab issue view <number> --comments`.
 
 Used by `/wayfinder`. The **map** is a single issue with **child** issues as tickets.
 
-- **Map**: a single issue labelled `wayfinder:map`, holding the Notes / Decisions-so-far / Fog body. `glab issue create --label wayfinder:map`. (On GitLab tiers with native epics, an epic may hold the map instead; a labelled issue works everywhere.)
-- **Child ticket**: an issue carrying `Part of #<map>` at the top of its description and labels `wayfinder:<type>` (`research`/`prototype`/`grilling`/`task`). Once claimed, the ticket is assigned to the driving dev.
-- **Blocking**: GitLab's **native blocking link**, the canonical, UI-visible representation. Add it with the `/blocked_by #<n>` quick action, posted as a note (`glab issue note <child> --message "/blocked_by #<blocker>"`). Native blocking links are a Premium/Ultimate feature; on the free tier (or where unavailable) fall back to a `Blocked by: #<n>, #<n>` line at the top of the description. A ticket is unblocked when every blocker is closed.
-- **Frontier query**: `glab issue list -O json` scoped to the map's children, drop any with an open blocker: a native `blocked_by` link to an open issue (`glab api projects/:id/issues/<child-iid>/links`), or an open issue in the `Blocked by` line, or an assignee; first in map order wins.
-- **Claim**: `glab issue update <n> --assignee @me`, the session's first write.
-- **Resolve**: `glab issue note <n> --message "<answer>"`, then `glab issue close <n>`, then append a context pointer (gist + link) to the map's Decisions-so-far.
+- **Map**: one issue labelled `wayfinder::map`, holding the *Destination* / *Notes* / *Decisions so far* / *Not yet specified* / *Out of scope* body. `glab issue create --title "..." --description-file map.md --label wayfinder::map`. Epics do not exist on our tier, so a labelled issue is the map on every tier.
+- **Child ticket**: an issue whose body starts with `Blocked by: …` (when blocked), then `Part of #<map>`, then `## Question`. Label it `wayfinder::<type>` (`research`/`prototype`/`grilling`/`task`) and nothing else — no `state::` label, ever. Wire `Part of` and `Blocked by` in a second pass, once the tickets have ids: a placeholder `#<n>` auto-links to an unrelated issue.
+- **Blocking** is the body line; there are no native links to add.
+- **Frontier query**: the map's open issues carrying a `wayfinder::` label, unassigned, with no open issue named on their `Blocked by` line; first in map order wins.
+- **Claim**: `glab issue update <n> --assignee @me`, as the session's first write, before reading the body. Unassigned means unclaimed.
+- **Resolve**: `glab issue note <n> --message "<answer>"`, then `glab issue close <n>`, then append a one-line pointer to the map's *Decisions so far*.
+- **Research produces no branch.** Findings are the resolution note on the ticket; an attachment only when a decision genuinely needs an artifact.
+- While the fleet shares one GitLab account, run one wayfinder session at a time: claim-by-assignment cannot distinguish agents with the same identity.

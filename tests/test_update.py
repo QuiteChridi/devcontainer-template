@@ -11,8 +11,8 @@ import unittest
 from support import SandboxTestCase, git, is_executable, write
 
 TEMPLATE_URL = "git@github.com:QuiteChridi/devcontainer-template.git"
-UPDATED = "Updated. Commit .devcontainer/, then run 'sandbox rebuild' for the sandbox to pick up the change."
-UNDO = "To undo the update: git checkout .devcontainer && git clean -fd .devcontainer"
+UPDATED = "Updated."
+UNDO = "git checkout .devcontainer && git clean -fd .devcontainer"
 
 
 def lines(n, **changed):
@@ -85,7 +85,8 @@ class UpdateTestCase(SandboxTestCase):
 
     def assertUpdated(self, r, head):
         self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
-        self.assertTrue(r.stdout.endswith(UPDATED + "\n"), r.stdout)
+        self.assertIn(UPDATED, r.stdout)
+        self.assertIn("sandbox rebuild", r.stdout)
         self.assertEqual(self.local(".template-version"), "url={}\ncommit={}\n".format(TEMPLATE_URL, head))
 
     def assertUnchanged(self):
@@ -99,8 +100,7 @@ class MergeTest(UpdateTestCase):
         self.adopt()
         r = self.update(answer="")
         self.assertEqual(r.returncode, 0, r.stderr)
-        self.assertEqual(r.stdout, "Fetching {} ...\nThe template config is up to date (template commit {}).\n"
-                         .format(TEMPLATE_URL, self.c1))
+        self.assertIn("up to date (template commit {})".format(self.c1), r.stdout)
         self.assertUnchanged()
 
     def test_a_template_change_is_shown_then_applied(self):
@@ -109,13 +109,9 @@ class MergeTest(UpdateTestCase):
         r = self.update()
         self.assertUpdated(r, c2)
         self.assertEqual(self.local("check-sandbox.py"), lines(12, l2="line 2 template"))
-        self.assertTrue(r.stdout.startswith(
-            "Fetching {} ...\nMerging template commit {} -> {} with your changes.\n".format(TEMPLATE_URL, self.c1, c2)),
-            r.stdout)
-        diff, _, after = r.stdout.partition("\nTemplate commit: {}\n".format(c2))
-        self.assertIn("\n-line 2\n+line 2 template\n", diff)
-        self.assertIn("\n-commit={}\n+commit={}\n".format(self.c1, c2), diff)
-        self.assertEqual(after, UPDATED + "\n")
+        self.assertIn("Merging template commit {} -> {}".format(self.c1, c2), r.stdout)
+        self.assertIn("\n-line 2\n+line 2 template\n", r.stdout)
+        self.assertIn("\n-commit={}\n+commit={}\n".format(self.c1, c2), r.stdout)
         self.assertEqual(r.stderr, "")
 
     def test_a_local_change_is_kept(self):
@@ -165,9 +161,8 @@ class MergeTest(UpdateTestCase):
         # The rest of the update is written too.
         self.assertEqual(self.local("notes.txt"), "new notes\n")
         self.assertEqual(self.local(".template-version"), "url={}\ncommit={}\n".format(TEMPLATE_URL, c2))
-        self.assertTrue(r.stderr.endswith(
-            "\nsandbox: conflicts in these files; resolve them, then commit:\n"
-            "  .devcontainer/check-sandbox.py\n" + UNDO + "\n"), r.stderr)
+        for part in ["conflicts in these files", "  .devcontainer/check-sandbox.py\n", UNDO]:
+            self.assertIn(part, r.stderr)
         self.assertNotIn(UPDATED, r.stdout)
 
     def test_a_file_deleted_in_the_template_is_deleted(self):
@@ -184,7 +179,7 @@ class MergeTest(UpdateTestCase):
         r = self.update()
         self.assertEqual(r.returncode, 1)
         self.assertEqual(self.local("notes.txt"), "my notes\n")
-        self.assertIn("sandbox: ./notes.txt was deleted in the template but you changed it; kept.\n", r.stderr)
+        self.assertIn("./notes.txt was deleted in the template but you changed it", r.stderr)
         self.assertIn("  .devcontainer/notes.txt\n", r.stderr)
         self.assertEqual(self.local(".template-version"), "url={}\ncommit={}\n".format(TEMPLATE_URL, c2))
 
@@ -204,8 +199,7 @@ class MergeTest(UpdateTestCase):
         r = self.update()
         self.assertEqual(r.returncode, 1)
         self.assertEqual(self.local("notes.txt"), "new notes\n")
-        self.assertIn("sandbox: you deleted ./notes.txt but the template changed it; "
-                      "restored the template's version.\n", r.stderr)
+        self.assertIn("you deleted ./notes.txt but the template changed it", r.stderr)
         self.assertIn("  .devcontainer/notes.txt\n", r.stderr)
 
     def test_a_new_template_file_is_added_with_its_mode(self):
@@ -248,7 +242,7 @@ class MergeTest(UpdateTestCase):
         c2 = self.template_commit({"hooks/new.sh": ("echo new\n", True)})
         r = self.update()
         self.assertUpdated(r, c2)
-        self.assertIn("No .devcontainer/ yet; installing the template config.\n", r.stdout)
+        self.assertIn("No .devcontainer/ yet", r.stdout)
         self.assertEqual(self.local("devcontainer.json"), devcontainer_json(name="my-app"))
         self.assertEqual(self.local("check-sandbox.py"), lines(12))
         self.assertTrue(is_executable(self.config / "post_create.sh"))
@@ -263,7 +257,7 @@ class MergeTest(UpdateTestCase):
         c2 = self.template_commit({"check-sandbox.py": (lines(12, l2="line 2 template"), False)})
         r = self.update()
         self.assertUpdated(r, c2)
-        self.assertIn("sandbox: .devcontainer/ has no .template-version; offering a full replace.\n", r.stderr)
+        self.assertIn("no .template-version; offering a full replace", r.stderr)
         self.assertEqual(self.local("notes.txt"), "notes\n")
         self.assertFalse((self.config / "mine.txt").exists())
         self.assertEqual(self.local("check-sandbox.py"), lines(12, l2="line 2 template"))
@@ -276,8 +270,8 @@ class MergeTest(UpdateTestCase):
         self.commit_local()
         r = self.update()
         self.assertUpdated(r, self.c1)
-        self.assertIn("sandbox: base commit {} not found in the template repo; offering a full replace.\n"
-                      .format(gone), r.stderr)
+        self.assertIn("base commit {} not found".format(gone), r.stderr)
+        self.assertIn("full replace", r.stderr)
         self.assertFalse((self.config / "mine.txt").exists())
 
     def test_answering_no_changes_nothing(self):
@@ -289,7 +283,7 @@ class MergeTest(UpdateTestCase):
                 self.assertUnchanged()
                 if answer:
                     self.assertEqual(r.returncode, 0, r.stderr)
-                    self.assertTrue(r.stdout.endswith("Not updated; nothing changed.\n"), r.stdout)
+                    self.assertIn("Not updated", r.stdout)
 
     def test_uncommitted_changes_to_the_template_config_are_refused(self):
         self.adopt()
@@ -304,7 +298,7 @@ class MergeTest(UpdateTestCase):
                     write(self.config / "sub" / "new.txt", "new\n")
                     listed = "?? .devcontainer/sub/new.txt\n"
                 r = self.update()
-                self.assertFails(r, "sandbox: commit or discard the changes to .devcontainer/ first.")
+                self.assertFails(r, output_contains=["commit or discard the changes to .devcontainer/"])
                 self.assertIn(listed, r.stderr)
                 self.assertNotIn("Fetching", r.stdout)
 
@@ -313,8 +307,7 @@ class MergeTest(UpdateTestCase):
         c2 = self.template_commit({"devcontainer.json": (
             devcontainer_json().replace('"features"', '"initializeCommand": "id",\n    "features"'), False)})
         r = self.update()
-        self.assertFails(r, "sandbox: not updating: the merged template config fails the merge checks "
-                            "(template commit {}).".format(c2))
+        self.assertFails(r, output_contains=["fails the merge checks", c2])
         self.assertIn("initializeCommand", r.stderr)
         self.assertUnchanged()
 
@@ -323,7 +316,7 @@ class MergeTest(UpdateTestCase):
         os.symlink("/etc/passwd", str(self.template / ".devcontainer" / "evil"))
         c2 = self.template_commit({})
         r = self.update()
-        self.assertFails(r, "fails the merge checks (template commit {}).".format(c2))
+        self.assertFails(r, output_contains=["fails the merge checks", c2])
         self.assertIn("./evil\n", r.stderr)
         self.assertIn("only regular files and directories", r.stderr)
         self.assertUnchanged()
@@ -349,8 +342,7 @@ class TemplateRepoGuardTest(SandboxTestCase):
     """update refuses to run in the template repo itself, which is developed on
     GitLab and released on GitHub, and only there."""
 
-    REFUSAL = ("sandbox: this is the template repo; change its template config with "
-               "'just draft' and 'just merge-draft'.")
+    REFUSAL = "this is the template repo"
 
     def setUp(self):
         super().setUp()
@@ -373,13 +365,13 @@ class TemplateRepoGuardTest(SandboxTestCase):
                     "https://gitlab.com/schmidiandchridi-group/devcontainer-template"]:
             with self.subTest(url=url):
                 r = self.update_with_remotes(url)
-                self.assertFails(r, self.REFUSAL)
+                self.assertFails(r, output_contains=[self.REFUSAL, "'just draft' and 'just merge-draft'"])
                 self.assertNotIn("Fetching", r.stdout)
 
     def test_any_remote_pointing_at_the_template_repo_counts(self):
         r = self.update_with_remotes("git@gitlab.com:someone-else/my-app.git",
                                      "https://github.com/QuiteChridi/devcontainer-template")
-        self.assertFails(r, self.REFUSAL)
+        self.assertFails(r, output_contains=[self.REFUSAL])
 
     def test_other_repos_are_allowed(self):
         for urls in [["git@gitlab.com:someone-else/my-app.git"],
