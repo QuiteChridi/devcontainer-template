@@ -18,7 +18,7 @@ You run in the sandbox. `sandbox`, `just` and `bin/dev` run on the host only; as
 - `bin/sandbox` must run on Python 3.9 (ADR 0002).
 - The `justfile` and `bin/dev` run on the host at the next `just`: flag every change to them.
 - Change the merge checks (`check_config` in `bin/sandbox`) test-first in `tests/test_check_config.py`.
-- A new sandbox guarantee gets a `check` line in `check-sandbox.py`, or, if only the host can see it, in `Sandbox.check_no_published_ports` in `bin/sandbox`.
+- A new sandbox guarantee gets a `check` line in `check-sandbox.py` (one an optional feature brings goes in its `check.py`, ADR 0004), or, if only the host can see it, in `Sandbox.check_no_published_ports` in `bin/sandbox`.
 
 ## Agent skills
 

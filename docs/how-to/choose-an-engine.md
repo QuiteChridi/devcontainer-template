@@ -12,4 +12,4 @@ For all commands, set it in your shell profile:
 
 `--engine` wins over `SANDBOX_ENGINE`.
 
-Each engine has its own named volumes (`claude-config`, `gemini-config`, `gh-config`, `glab-config`). After switching, log in to the agents and `gh`/`glab` again.
+Each engine has its own named volumes, where the optional features keep their config. After switching, log in again.

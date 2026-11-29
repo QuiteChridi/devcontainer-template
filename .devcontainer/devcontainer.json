@@ -10,31 +10,11 @@
     "containerUser": "vscode",
     "remoteUser": "vscode",
     "features": {
-        "ghcr.io/devcontainers/features/node:1": {},
-        "ghcr.io/anthropics/devcontainer-features/claude-code:1.0": {}
+        "./local": {}
     },
     "mounts": [
-        // Claude login/history/settings: one named volume shared by all devcontainers. Lives outside the host filesystem.
-        "source=claude-config,target=/home/vscode/.claude,type=volume",
-        // Antigravity login/sessions: named volume shared by all devcontainers on this engine.
-        "source=gemini-config,target=/home/vscode/.gemini,type=volume",
-        // Host Antigravity global rules and skills (read-only).
-        "source=${localEnv:HOME}/.gemini/GEMINI.md,target=/home/vscode/.gemini/GEMINI.md,type=bind,readonly",
-        "source=${localEnv:HOME}/.gemini/config/skills,target=/home/vscode/.gemini/config/skills,type=bind,readonly",
-        // Tracker CLI logins (gh, glab): named volumes shared by all devcontainers, so one login is enough
-        "source=gh-config,target=/home/vscode/.config/gh,type=volume",
-        "source=glab-config,target=/home/vscode/.config/glab-cli,type=volume",
-        // Explicitely bind the .devcontainer readonly so it cannot be edited from inside the container (prevents an agent from loosening permissions)
         "source=${localWorkspaceFolder}/.devcontainer,target=${containerWorkspaceFolder}/.devcontainer,type=bind,readonly"
     ],
-    "containerEnv": {
-        // Keep ALL Claude state (incl. the login file) inside the volume above.
-        "CLAUDE_CONFIG_DIR": "/home/vscode/.claude",
-        // lavish-axi: no usage data to its author's server, and no browser in
-        // the sandbox (it prints the link; review it via `sandbox forward 4387`)
-        "LAVISH_AXI_TELEMETRY": "0",
-        "LAVISH_AXI_NO_OPEN": "1"
-    },
     "postCreateCommand":
         "bash .devcontainer/post_create.sh"
 }

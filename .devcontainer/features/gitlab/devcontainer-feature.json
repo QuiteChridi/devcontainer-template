@@ -1,0 +1,10 @@
+{
+    "id": "gitlab",
+    "version": "1.0.0",
+    "name": "GitLab CLI (glab)",
+    "description": "Installs glab and keeps its login in the glab-config volume, shared by all sandboxes. git may use glab as its credential helper. Enable it in local/devcontainer-feature.json with \"dependsOn\": {\"./features/gitlab\": {}}.",
+    "mounts": [
+        "source=glab-config,target=/home/vscode/.config/glab-cli,type=volume"
+    ],
+    "postCreateCommand": "sudo chown vscode:vscode /home/vscode/.config /home/vscode/.config/glab-cli"
+}
