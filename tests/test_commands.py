@@ -25,6 +25,11 @@ class CommandTestCase(SandboxTestCase):
     def flags(self):
         return ["--docker-path", self.engine, "--workspace-folder", self.ws]
 
+    @property
+    def up_flags(self):
+        """Podman builds without BuildKit (buildah#6503)."""
+        return self.flags + (["--buildkit", "never"] if self.engine == "podman" else [])
+
     def make_repo(self, name="repo", config='{}\n', **kwargs):
         """A repo whose template config (if any) has the in-sandbox check."""
         repo = super().make_repo(name, config, **kwargs)
@@ -111,7 +116,7 @@ class GuardTest(CommandTestCase):
         sub.mkdir(parents=True)
         r = self.run_sandbox("verify", cwd=sub)
         self.assertEqual(r.returncode, 0, r.stderr)
-        self.assertEqual(self.devcontainer_calls()[0], ["up"] + self.flags)
+        self.assertEqual(self.devcontainer_calls()[0], ["up"] + self.up_flags)
 
     def test_an_unknown_command_is_refused_with_a_pointer_to_help(self):
         r = self.run_sandbox("frobnicate")
@@ -124,7 +129,7 @@ class ShellTest(CommandTestCase):
     def test_a_new_container_gets_the_sandbox_check_then_zsh(self):
         r = self.run_sandbox()
         self.assertEqual(r.returncode, 0, r.stderr)
-        self.assertEqual(self.devcontainer_calls()[0], ["up"] + self.flags)
+        self.assertEqual(self.devcontainer_calls()[0], ["up"] + self.up_flags)
         self.assertEqual(self.exec_commands(), [CHECK, ["zsh"]])
         self.assertIn("ok    in-sandbox check\nok    no published ports (host side)\n", r.stdout)
         self.assertTrue(r.stdout.endswith("fake devcontainer: ran zsh\n"), r.stdout)
@@ -139,7 +144,7 @@ class ShellTest(CommandTestCase):
         self.add_container(self.ws, status="stopped")
         r = self.run_sandbox()
         self.assertEqual(r.returncode, 0, r.stderr)
-        self.assertEqual(self.devcontainer_calls()[0], ["up"] + self.flags)
+        self.assertEqual(self.devcontainer_calls()[0], ["up"] + self.up_flags)
         self.assertEqual(self.exec_commands(), [["zsh"]])
 
     def test_another_repos_container_doesnt_count(self):
@@ -210,7 +215,7 @@ class RebuildTest(CommandTestCase):
         self.add_container(self.ws, cid="old")
         r = self.run_sandbox("rebuild")
         self.assertEqual(r.returncode, 0, r.stderr)
-        self.assertEqual(self.devcontainer_calls()[0], ["up"] + self.flags + ["--remove-existing-container"])
+        self.assertEqual(self.devcontainer_calls()[0], ["up"] + self.up_flags + ["--remove-existing-container"])
         self.assertEqual(self.exec_commands(), [CHECK, ["zsh"]])
         self.assertIn("ok    no published ports (host side)", r.stdout)
         self.assertIn("GIT_AUTHOR_NAME=Test", self.remote_env(["zsh"]))
@@ -227,7 +232,7 @@ class VerifyTest(CommandTestCase):
     def test_starts_the_sandbox_and_runs_both_parts_of_the_check(self):
         r = self.run_sandbox("verify")
         self.assertEqual(r.returncode, 0, r.stderr)
-        self.assertEqual(self.devcontainer_calls()[0], ["up"] + self.flags)
+        self.assertEqual(self.devcontainer_calls()[0], ["up"] + self.up_flags)
         self.assertEqual(self.exec_commands(), [CHECK])
         self.assertEqual(r.stdout, "fake devcontainer: created c0ffee\n"
                                    "ok    in-sandbox check\n"
@@ -510,7 +515,7 @@ class EngineTest(CommandTestCase):
     def assertUsesEngine(self, r, engine):
         self.engine = engine
         self.assertEqual(r.returncode, 0, r.stderr)
-        self.assertEqual(self.devcontainer_calls()[0], ["up"] + self.flags)
+        self.assertEqual(self.devcontainer_calls()[0], ["up"] + self.up_flags)
         self.assertEqual(self.exec_commands(), [CHECK])
         other = "docker" if engine == "podman" else "podman"
         self.assertEqual(self.calls(other), [])
@@ -518,6 +523,23 @@ class EngineTest(CommandTestCase):
 
     def test_podman_is_the_default_when_both_are_installed(self):
         self.assertUsesEngine(self.run_sandbox("verify"), "podman")
+
+    def test_podman_builds_without_buildkit(self):
+        # Its RUN --mount steps commit /tmp as 755 (buildah#6503).
+        self.run_sandbox("rebuild", input="\n")
+        up = self.devcontainer_calls()[0]
+        self.assertEqual(up[up.index("--buildkit") + 1], "never")
+
+    def test_the_build_never_reads_stdin(self):
+        # Without BuildKit, podman asks on a terminal which registry the CLI's
+        # short image name dev_container_feature_content_temp comes from.
+        r = self.run_sandbox("rebuild", input="typed\n")
+        self.assertNotIn("up read stdin", r.stderr)
+
+    def test_docker_keeps_buildkit(self):
+        self.engine = "docker"
+        self.run_sandbox("--engine", "docker", "rebuild", input="\n")
+        self.assertNotIn("--buildkit", self.devcontainer_calls()[0])
 
     def test_docker_is_the_fallback_without_podman(self):
         r = self.run_sandbox("verify", env={"PATH": self.path_without("podman")})

@@ -150,13 +150,13 @@ def command_not_found(cmd, sink):
     return 127
 
 
-def call(cmd, sink=None, stdout=None):
+def call(cmd, sink=None, stdout=None, stdin=None):
     """Run <cmd>; returns its exit code. With a <sink> list, its output and
     errors are collected there instead. A missing command exits 127."""
     flush()
     try:
         if sink is None:
-            return subprocess.run(cmd, stdout=stdout).returncode
+            return subprocess.run(cmd, stdin=stdin, stdout=stdout).returncode
         r = subprocess.run(cmd, stdout=subprocess.PIPE, stderr=subprocess.STDOUT)
     except FileNotFoundError:
         return command_not_found(cmd, sink)
@@ -477,7 +477,13 @@ class Sandbox:
         return self.containers("-a")[1] != ""
 
     def up(self, *extra, **kwargs):
-        cmd = ["devcontainer", "up"] + self.flags + list(extra)
+        cmd = ["devcontainer", "up"] + self.flags
+        if self.engine == "podman":
+            # Podman's BuildKit mode runs each feature in a RUN --mount step,
+            # which commits /tmp as 755 (buildah#6503); then apt can't verify
+            # package lists and the sandbox user can't write to /tmp.
+            cmd += ["--buildkit", "never"]
+        cmd += list(extra)
         try:
             enabled = enabled_feature_names(self.config)
         except ValueError as e:
@@ -487,7 +493,10 @@ class Sandbox:
             ensure_old_core_agent_paths(home)
         elif AGENT_CONFIG_FEATURE in enabled:
             ensure_host_agent_config_folders(home)
-        checked(cmd, **kwargs)
+        # Without BuildKit, podman asks on a terminal which registry the CLI's
+        # short image name dev_container_feature_content_temp is from; without
+        # one it takes the local image.
+        checked(cmd, stdin=subprocess.DEVNULL, **kwargs)
 
     def verify(self, sink=None):
         """The sandbox check: the in-sandbox part, then the host-side part,
