@@ -29,7 +29,7 @@ The host-side tool that turns the template config into a running sandbox and ope
 _Avoid_: provider, runner, IDE
 
 **Sandbox command**:
-The host-installed `sandbox` script that drives the launcher with the template's safe defaults, for whatever repo you're in. It isn't part of the template config.
+The host-installed script that drives the launcher with the template's safe defaults, for whatever repo you're in. It isn't part of the template config.
 _Avoid_: launcher, alias, wrapper
 
 **Core**:
@@ -53,7 +53,7 @@ The verification that the sandbox's guarantees hold, from inside the sandbox and
 _Avoid_: test, health check
 
 **Forward**:
-A developer-started connection from the host's `127.0.0.1` to one port inside the sandbox, existing only while the developer runs it. The agent can't open one.
+A developer-started connection from the host's loopback address to one port inside the sandbox, existing only while the developer runs it. The agent can't open one.
 _Avoid_: port mapping, published port, tunnel
 
 **Merge checks**:

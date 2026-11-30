@@ -2,7 +2,7 @@
     "id": "claude",
     "version": "1.0.0",
     "name": "Claude Code",
-    "description": "Installs Claude Code and keeps its login, settings and history in the claude-config volume, shared by all sandboxes. Enable it in local/devcontainer-feature.json with \"dependsOn\": {\"./features/claude\": {}}.",
+    "description": "Installs Claude Code and keeps its login, settings and history in the claude-config volume, shared by all sandboxes.",
     "dependsOn": {
         "ghcr.io/devcontainers/features/node:1": {},
         "ghcr.io/anthropics/devcontainer-features/claude-code:1.0": {}

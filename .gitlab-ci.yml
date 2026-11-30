@@ -31,6 +31,8 @@ merge-checks:
     - DEBIAN_FRONTEND=noninteractive apt-get install -y --no-install-recommends git just socat
     # As root, chmod 000 doesn't stop reads, so the "unreadable is refused" tests would be skipped.
     - useradd --create-home ci
+    # The checkout belongs to root; without this, git refuses it to ci.
+    - git config --system --add safe.directory "$CI_PROJECT_DIR"
     # The sandbox command must run on Python 3.9 (ADR 0002); the tests start it
     # with SANDBOX_PYTHON. Everything else runs on the image's Python, which must
     # not be newer than the sandbox image's.
