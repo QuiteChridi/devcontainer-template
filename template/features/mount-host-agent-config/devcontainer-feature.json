@@ -1,0 +1,14 @@
+{
+    "id": "mount-host-agent-config",
+    "version": "2.0.0",
+    "name": "Host agent config",
+    "description": "Mounts the host's whole ~/.claude and ~/.gemini writable, in place of the claude-config and gemini-config volumes: the sandbox shares the host's login, settings, hooks, plugins, instructions and skills. This lets an agent leave the sandbox: hooks, plugins and settings it writes there run on the host the next time you use Claude Code or Antigravity there, and it can read the host login. Histories stay separate (the repo is at /workspaces/<repo> in the sandbox), and absolute paths the host stores there (such as plugin install paths) only resolve in the sandbox if your host home is /home/vscode. The sandbox command creates ~/.claude and ~/.gemini on the host if missing. Enable it in local/devcontainer-feature.json with \"dependsOn\": {\"./features/mount-host-agent-config\": {}}.",
+    "installsAfter": [
+        "./features/claude",
+        "./features/agy"
+    ],
+    "mounts": [
+        "type=bind,source=${localEnv:HOME}/.claude,target=/home/vscode/.claude",
+        "type=bind,source=${localEnv:HOME}/.gemini,target=/home/vscode/.gemini"
+    ]
+}

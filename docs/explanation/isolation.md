@@ -26,8 +26,7 @@ The template config runs partly on the host: the launcher reads it there. So bef
 - `\u` escapes that could spell it
 - anything but regular files and directories, such as symlinks
 
-`sandbox update` (`local/` included) and `just merge-draft` run them before showing the diff; `sandbox check-config <dir>` runs them on any folder. They don't replace reading the diff.
-
+`sandbox update` runs them on the result (`local/` included) before writing anything; `sandbox check-config <dir>` runs them on any folder.
 ## Known gaps
 These may be addressed in the future.
 - Under rootful Docker without a user namespace, root in the sandbox is root on the host.`vscode` can become root in the container with `sudo`. If the agent manages to escape the container it will be root on the host. It is also able to create root-owned scripts in shared directories (while scripts created via rootless podman will always be user owned). Prefer rootless Podman.

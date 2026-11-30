@@ -1,8 +1,7 @@
 #!/usr/bin/env python3
 # Sandbox command: start the sandbox of the git repo you're in and open a shell.
-# Install it on the HOST with `just install` from the template repo. That copies
-# it to ~/.local/bin; it's never symlinked, so the sandbox can't change the
-# installed copy.
+# Runs on the HOST, installed as a copy (never a symlink, so no sandbox can
+# change it); `sandbox update` replaces it with the template repo's.
 #
 # The commands are documented in COMMANDS below, the one source of both
 # `sandbox help` and the command reference (`sandbox help --full`).
@@ -17,28 +16,31 @@ import sys
 import tempfile
 import textwrap
 
-TEMPLATE_URL = "git@github.com:QuiteChridi/devcontainer-template.git"
+# The template repo's releases: tags vX.Y.Z, fetched over HTTPS, so no SSH key
+# is needed.
+TEMPLATE_URL = "https://github.com/QuiteChridi/devcontainer-template.git"
+RELEASE_RE = re.compile(r"v(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)")
+# The release this sandbox command is from. `sandbox update` sets it when it
+# installs a release; the template repo itself and --from keep "unreleased".
+VERSION = "unreleased"
+VERSION_LINE_RE = re.compile(rb'(?m)^VERSION = "unreleased"$')
 MARKER_NAME = ".template-version"
-# The per-repo overrides in .devcontainer/, and the template's skeleton of
-# them. The template repo keeps both for itself; neither reaches other repos.
+# Where a template repo keeps the template config and the sandbox command.
+TEMPLATE_DIR = "template"
+COMMAND_PATH = os.path.join("bin", "sandbox")
+# The per-repo overrides in .devcontainer/.
 LOCAL = "local"
-SKELETON = os.path.join("skeleton", LOCAL)
-TEMPLATE_REPO_ONLY = [LOCAL, "skeleton"]
 AGENT_CONFIG_FEATURE = "mount-host-agent-config"
 AGENT_CONFIG_FOLDERS = [".claude", ".gemini"]
-# What the old core (no local/) bind-mounts from the host.
-OLD_CORE_AGENT_FILES = [os.path.join(".claude", "CLAUDE.md"), os.path.join(".gemini", "GEMINI.md")]
-OLD_CORE_AGENT_FOLDERS = [os.path.join(".claude", "skills"), os.path.join(".gemini", "config", "skills")]
-# The optional features that were part of core before the split into core,
-# local/ and features/ (the old layout).
-FORMER_CORE_FEATURES = ["agy", "claude", "github", "github-axi", "gitlab", "lavish-axi",
-                        "mount-host-agent-config", "python"]
 # The top-level "name" line of devcontainer.json: the first line that sets a "name".
 SPACE = rb"[ \t\n\r\f\v]"
 NAME_RE = re.compile(rb"^" + SPACE + rb'*"name"' + SPACE + rb"*:")
 NAME_VALUE_RE = re.compile(rb'"name"' + SPACE + rb"*:" + SPACE + rb'*"[^"]*"')
 # The argument socat gives this script to handle one connection of a forward.
 FORWARD_CONNECTION = "_forward-connection"
+# The argument an older sandbox command, after replacing itself with this one
+# during `sandbox update`, gives this script to install the template config.
+UPDATE_CONFIG = "_update-config"
 # What socat's EXEC address passes through unchanged on every socat version.
 SOCAT_SAFE = re.compile(r"[A-Za-z0-9/._+-]+")
 ENGINES = ("podman", "docker")
@@ -52,9 +54,7 @@ COMMANDS = (
         "If the check fails, it says so and waits for Enter; don't start an agent until it passes.",
         "Before starting, if `local/` enables `mount-host-agent-config`, it creates `~/.claude/` "
         "and `~/.gemini/` (empty) on the host if missing, so the bind mounts don't fail on a host "
-        "that never ran Claude Code or Antigravity. Without `local/` (the old layout), it creates "
-        "what the old core mounts instead: `~/.claude/CLAUDE.md` and `~/.gemini/GEMINI.md` (empty) "
-        "and `~/.claude/skills/` and `~/.gemini/config/skills/`.",
+        "that never ran Claude Code or Antigravity.",
         "Refuses a repo whose template config has no `.devcontainer/check-sandbox.py` (it predates "
         "the Python sandbox check); run `sandbox update`.",
     ], None),
@@ -78,22 +78,25 @@ COMMANDS = (
         "Antigravity is the optional feature `features/agy`. Refuses with a hint if agy isn't "
         "installed in the sandbox: enable the feature in `local/`, then run `sandbox rebuild`.",
     ], None),
-    ("sandbox update", "apply the template config from the template repo's main to this repo: "
-     "core and features/ overwritten, local/ created once", [
-        "Clones the template repo's `main` with your host git and writes its core and `features/` "
-        "(all of `.devcontainer/` but `local/`) into this repo as the template has them. "
-        "`local/` belongs to your repo: it's created once from the template's `skeleton/local/` "
-        "and never changed afterwards. Shows the full diff and asks before writing anything.",
-        "Refuses if core or `features/` differ from the template version in "
-        "`.devcontainer/.template-version` (move such edits to `local/`). Without a template "
-        "version (a repo that copied the template by hand), or when that commit is gone from the "
-        "template repo, it offers a full replace of core and `features/`, which deletes "
-        "local-only files there. On the old layout (no `local/`), it creates `local/` and prints "
-        "your edits to the old template config for you to port to `local/` by hand. It also names "
-        "the parts of the old core that are optional features now, to enable in `local/`.",
-        "Refuses if `.devcontainer/` has uncommitted changes or the result fails the merge "
-        "checks. Never changes the `\"name\"` in `devcontainer.json`; a new repo gets its folder "
-        "name.",
+    ("sandbox update [--version vX.Y.Z | --from <checkout>]", "install a release of the sandbox "
+     "command and template config in this repo: core and features/ overwritten, local/ created once", [
+        "Finds the highest release (a tag `vX.Y.Z`) of the template repo, or the one `--version` "
+        "names, and fetches it over HTTPS with your host git. If the release is newer than the "
+        "sandbox command you ran, it replaces that command first; the new one then writes "
+        "`.devcontainer/`. If the installed config is already the release's, it says so and writes "
+        "nothing. With `--from`, it takes the template repo checkout at `<checkout>` instead, as "
+        "its working tree has it, and always installs its sandbox command (`bin/sandbox`) and "
+        "template config (`template/`). Shows no diff and asks nothing: for `--from`, read "
+        "`git diff` in the checkout first, since both run on this host.",
+        "Core and `features/` (all of `.devcontainer/` but `local/`) are written as the template "
+        "config has them, overwriting edits there. `local/` belongs to your repo: it's created once "
+        "from the template config's `local/` and never changed afterwards. Never changes the "
+        "`\"name\"` in `devcontainer.json`; a new repo gets its folder name. Records what it "
+        "installed in `.devcontainer/.template-version`: the URL, release and commit, or for "
+        "`--from` the checkout, its commit and whether it had uncommitted changes.",
+        "Refuses, writing nothing, if `.devcontainer/` has uncommitted changes, the result fails "
+        "the merge checks, or the release doesn't exist. Refuses to replace a sandbox command that "
+        "is tracked in a git repo, such as a checkout's `bin/sandbox` run directly.",
     ], "update-the-template.md"),
     ("sandbox forward <port> [<host-port>]", "make <port> in the running sandbox reachable on "
      "the host's 127.0.0.1:<host-port> (default <port>) until Ctrl-C", [
@@ -102,6 +105,10 @@ COMMANDS = (
     ], "forward-a-port.md"),
     ("sandbox check-config <dir>", "run the merge checks on a template config", [
         "Exits non-zero if they fail. Works anywhere: needs no container or repo.",
+    ], None),
+    ("sandbox --version", "print the release this sandbox command is from", [
+        "`unreleased` for a sandbox command installed with `sandbox update --from` or copied by "
+        "hand. Works anywhere.",
     ], None),
     ("sandbox help [--full]", "print the command summary, or with --full the command reference", [
         "Works anywhere.",
@@ -205,7 +212,7 @@ def read_answer(prompt):
 
 def check_config(directory):
     """The merge checks: refuse a template config that could run something on
-    the host or change after review. merge-draft, update and CI all run these."""
+    the host or change after review. update and CI run these."""
     if not os.path.isdir(directory):
         err(f"sandbox: {directory} isn't a directory.")
         return False
@@ -355,10 +362,9 @@ def enabled_local_features(config):
 
 def enabled_feature_names(config):
     """The names of the optional features the template config <config>
-    enables: through local/, or, without local/ (the old layout), the former
-    core parts."""
+    enables through local/ (none without local/)."""
     if not os.path.isdir(os.path.join(config, LOCAL)):
-        return set(FORMER_CORE_FEATURES)
+        return set()
     features = os.path.join(os.path.abspath(config), "features")
     return {os.path.basename(folder) for folder in enabled_local_features(config)
             if os.path.dirname(folder) == features}
@@ -370,18 +376,6 @@ def ensure_host_agent_config_folders(home):
     Code or Antigravity."""
     for folder in AGENT_CONFIG_FOLDERS:
         os.makedirs(os.path.join(home, folder), exist_ok=True)
-
-
-def ensure_old_core_agent_paths(home):
-    """Create the host files and folders the old core (no local/) bind-mounts,
-    like ensure_host_agent_config_folders."""
-    for folder in OLD_CORE_AGENT_FOLDERS:
-        os.makedirs(os.path.join(home, folder), exist_ok=True)
-    for name in OLD_CORE_AGENT_FILES:
-        path = os.path.join(home, name)
-        if not os.path.lexists(path):
-            os.makedirs(os.path.dirname(path), exist_ok=True)
-            open(path, "a").close()
 
 
 class Sandbox:
@@ -488,11 +482,8 @@ class Sandbox:
             enabled = enabled_feature_names(self.config)
         except ValueError as e:
             die(str(e))
-        home = os.path.expanduser("~")
-        if not os.path.isdir(os.path.join(self.config, LOCAL)):
-            ensure_old_core_agent_paths(home)
-        elif AGENT_CONFIG_FEATURE in enabled:
-            ensure_host_agent_config_folders(home)
+        if AGENT_CONFIG_FEATURE in enabled:
+            ensure_host_agent_config_folders(os.path.expanduser("~"))
         # Without BuildKit, podman asks on a terminal which registry the CLI's
         # short image name dev_container_feature_content_temp is from; without
         # one it takes the local image.
@@ -602,193 +593,230 @@ class Sandbox:
         if call(["devcontainer", "exec"] + self.flags + ["sh", "-c", f"command -v {program}"], sink=[]) != 0:
             die(f"{program} isn't installed in the sandbox. {hint}")
 
-    def update(self):
+    def update(self, args):
+        checkout = version = None
+        if len(args) == 2 and args[0] == "--from":
+            checkout = args[1]
+        elif len(args) == 2 and args[0] == "--version":
+            version = args[1]
+        elif args:
+            die("usage: sandbox update [--version vX.Y.Z | --from <checkout>]")
         tmp = tempfile.mkdtemp()
         try:
-            Update(self, tmp).run()
+            Update(self, tmp).run(checkout, version)
+        finally:
+            shutil.rmtree(tmp, ignore_errors=True)
+
+    def update_config(self, args):
+        """The second half of `sandbox update`, run by the sandbox command this
+        one replaced: install the template config it fetched into <args[0]>."""
+        if len(args) != 1:
+            die(f"usage: sandbox {UPDATE_CONFIG} <source>")
+        tmp = tempfile.mkdtemp()
+        try:
+            Update(self, tmp, source=os.path.abspath(args[0])).install_config()
         finally:
             shutil.rmtree(tmp, ignore_errors=True)
 
 
 class Update:
-    """Apply the template config from the tip of the template repo's main to
-    this repo's .devcontainer/. Core and features/ (everything but local/)
-    belong to the template and are written as it has them, with this repo's
-    "name". local/ belongs to this repo: it's created once from the template's
-    skeleton/local/, which itself stays in the template repo, and never
-    changed afterwards. The marker records the
-    template commit last applied; update refuses local edits to core and
-    features/ against it and, on the old layout (no local/), prints them for
-    porting. Nothing is written before the result passes the merge checks and
-    you confirm the diff."""
+    """Install a template repo's sandbox command and template config into this
+    repo: from a checkout (--from) or from the template repo. The sandbox
+    command is replaced first, and the new one writes .devcontainer/. Core and
+    features/ are written as the template config has them, with this repo's
+    "name"; local/ belongs to this repo: it's created once from the template
+    config's local/ and never changed afterwards. No diff and no prompt
+    (ADR 0005), but nothing is written unless .devcontainer/ is clean and the
+    result passes the merge checks."""
 
-    def __init__(self, sandbox, tmp):
+    def __init__(self, sandbox, tmp, source=None):
         self.workspace = sandbox.workspace
         self.config = sandbox.config
-        self.marker = sandbox.marker
         self.local = os.path.join(sandbox.config, LOCAL)
         self.tmp = tmp
-        self.repo = os.path.join(tmp, "repo")
-        self.base = ""
-        self.head = ""
+        # What gets installed: the sandbox command, template/ and the marker;
+        # fetched into <tmp> unless given.
+        self.source = source or os.path.join(tmp, "source")
 
     def git(self, *args):
         return capture(["git", "-C", self.workspace] + list(args))
 
-    def run(self):
-        self.refuse_template_repo()
+    def run(self, checkout, version):
+        """Fetch what to install (the release <version>, by default the
+        highest, or the checkout at <checkout>), then install the sandbox
+        command and, as that command, the template config."""
         self.refuse_local_changes()
-        out(f"Fetching {TEMPLATE_URL} ...")
-        checked(["git", "clone", "--quiet", "--filter=blob:none", "--no-checkout", TEMPLATE_URL, self.repo])
-        rc, self.head = capture(["git", "-C", self.repo, "rev-parse", "HEAD"])
-        if rc != 0:
-            sys.exit(rc)
-        self.base = self.read_marker()
-        if self.base == self.head:
-            out(f"The template config is up to date (template commit {self.head}).")
-            sys.exit(0)
-        result, notes = self.build_result()
-        self.confirm(result)
+        if checkout is None:
+            release = self.fetch_release(version)
+            # A release replaces only an older sandbox command.
+            may_replace = release_key(release) > release_key(VERSION)
+        else:
+            self.copy_checkout(checkout)
+            may_replace = True
+        # Check before anything is written, the sandbox command included.
+        self.build_result()
+        command = os.path.abspath(__file__)
+        if not (may_replace and self.replace_command(command)):
+            self.install_config()
+            return
+        out(f"Installed the new sandbox command at {command}.")
+        sys.exit(call([sys.executable, command, UPDATE_CONFIG, self.source], stdin=subprocess.DEVNULL))
+
+    def install_config(self):
+        """Write the template config in <source> to .devcontainer/."""
+        self.refuse_local_changes()
+        result = self.build_result()
+        if os.path.isdir(self.config) and same_tree(result, self.config):
+            out(f"The installed config is up to date ({describe_marker(self.marker_text())}).")
+            return
+        if not os.path.isdir(self.config):
+            out("No .devcontainer/ yet; installing the template config.")
         self.write(result)
         out("Updated. Commit .devcontainer/, then run 'sandbox rebuild' for the sandbox to pick up the change.")
-        for note in notes:
-            out()
-            out(note)
 
     def refuse_local_changes(self):
-        """A clean start makes the update one reviewable diff that git can undo."""
+        """A clean start makes the update one diff that git can undo."""
         status = self.git("status", "--porcelain", "--untracked-files=all", "--", ".devcontainer")[1]
         if status:
             call(["git", "-C", self.workspace, "status", "--short", "--untracked-files=all", "--",
                   ".devcontainer"], stdout=sys.stderr)
             die("commit or discard the changes to .devcontainer/ first.")
 
-    def read_marker(self):
-        """The template commit the marker records, or "" without a marker."""
-        if not os.path.isfile(self.marker):
-            return ""
-        with open(self.marker, "rb") as f:
-            lines = f.read().split(b"\n")
-        return os.fsdecode(b"\n".join(line[len(b"commit="):] for line in lines if line.startswith(b"commit=")))
+    def fetch_release(self, version):
+        """Put the sandbox command and template/ of the template repo's
+        release <version> (by default the highest), and their marker, into
+        <source>; returns the release."""
+        rc, refs = capture(["git", "ls-remote", "--tags", "--refs", TEMPLATE_URL])
+        if rc != 0:
+            die(f"couldn't list the releases of {TEMPLATE_URL}.")
+        releases = [ref[len("refs/tags/"):] for ref in (line.split("\t")[-1] for line in refs.splitlines())
+                    if ref.startswith("refs/tags/") and RELEASE_RE.fullmatch(ref[len("refs/tags/"):])]
+        if version is None:
+            if not releases:
+                die(f"no release in {TEMPLATE_URL}.")
+            version = max(releases, key=release_key)
+        elif version not in releases:
+            die(f"no release {version} in {TEMPLATE_URL}.")
+        repo = os.path.join(self.tmp, "repo")
+        out(f"Fetching release {version} of {TEMPLATE_URL} ...")
+        checked(["git", "clone", "--quiet", "--depth", "1", "--branch", version, TEMPLATE_URL, repo])
+        rc, commit = capture(["git", "-C", repo, "rev-parse", "HEAD"])
+        if rc != 0:
+            sys.exit(rc)
+        os.makedirs(self.source)
+        flush()
+        archive = subprocess.Popen(["git", "-C", repo, "archive", "HEAD", TEMPLATE_DIR, COMMAND_PATH],
+                                   stdout=subprocess.PIPE)
+        tar_rc = subprocess.run(["tar", "-x", "-C", self.source], stdin=archive.stdout).returncode
+        archive.stdout.close()
+        archive_rc = archive.wait()
+        if archive_rc != 0 or tar_rc != 0:
+            die(f"couldn't extract {TEMPLATE_DIR}/ and {COMMAND_PATH} from release {version}.")
+        self.stamp_command(version)
+        self.write_marker(f"url={TEMPLATE_URL}\nversion={version}\ncommit={commit}\n")
+        return version
+
+    def stamp_command(self, version):
+        """Make the sandbox command in <source> report the release <version>."""
+        path = os.path.join(self.source, COMMAND_PATH)
+        with open(path, "rb") as f:
+            data = f.read()
+        data, n = VERSION_LINE_RE.subn(f'VERSION = "{version}"'.encode(), data)
+        if n != 1:
+            die(f"the sandbox command of release {version} has no unreleased VERSION line.")
+        with open(path, "wb") as f:
+            f.write(data)
+
+    def copy_checkout(self, checkout):
+        """Put the sandbox command and template/ of the template repo checkout
+        at <checkout> as they are in its working tree (what git sees there:
+        tracked and untracked files, not ignored ones), and their marker, into
+        <source>."""
+        checkout = os.path.abspath(checkout)
+        rc, root = capture(["git", "-C", checkout, "rev-parse", "--show-toplevel"], stderr=subprocess.DEVNULL)
+        if rc != 0 or os.path.realpath(root) != os.path.realpath(checkout):
+            die(f"--from needs the root of a template repo checkout; {checkout} isn't the root of a git repo.")
+        if not (os.path.isdir(os.path.join(checkout, TEMPLATE_DIR))
+                and os.path.isfile(os.path.join(checkout, COMMAND_PATH))):
+            die(f"--from needs a template repo checkout; {checkout} has no {TEMPLATE_DIR}/ "
+                f"and {COMMAND_PATH}.")
+        rc, listed = capture(["git", "-C", checkout, "ls-files", "-z", "--cached", "--others",
+                              "--exclude-standard", "--", TEMPLATE_DIR, COMMAND_PATH])
+        if rc != 0:
+            sys.exit(rc)
+        for path in sorted(set(filter(None, listed.split("\0")))):
+            source = os.path.join(checkout, path)
+            if not os.path.lexists(source):
+                continue
+            target = os.path.join(self.source, path)
+            os.makedirs(os.path.dirname(target), exist_ok=True)
+            if os.path.islink(source):
+                os.symlink(os.readlink(source), target)
+            else:
+                shutil.copy2(source, target)
+        commit = capture(["git", "-C", checkout, "rev-parse", "HEAD"], stderr=subprocess.DEVNULL)[1]
+        dirty = capture(["git", "-C", checkout, "status", "--porcelain", "--untracked-files=all", "--",
+                         TEMPLATE_DIR, COMMAND_PATH])[1]
+        self.write_marker(f"from={checkout}\ncommit={commit}\ndirty={'yes' if dirty else 'no'}\n")
+
+    def write_marker(self, text):
+        with open(os.path.join(self.source, MARKER_NAME), "w") as f:
+            f.write(text)
+
+    def marker_text(self):
+        with open(os.path.join(self.source, MARKER_NAME)) as f:
+            return f.read()
+
+    def replace_command(self, command):
+        """Replace the sandbox command at <command> with the one in <source>,
+        unless they're the same. Returns whether it was replaced."""
+        new = os.path.join(self.source, COMMAND_PATH)
+        with open(new, "rb") as f:
+            data = f.read()
+        with open(command, "rb") as f:
+            if f.read() == data:
+                return False
+        # A checkout's bin/sandbox run directly: replacing it would change
+        # that checkout.
+        if call(["git", "-C", os.path.dirname(command), "ls-files", "--error-unmatch", command], sink=[]) == 0:
+            die(f"not updating: {command} is tracked in a git repo; run the installed sandbox command.")
+        # Written next to the target and renamed over it, so the running
+        # command is never half-written.
+        fd, staged = tempfile.mkstemp(dir=os.path.dirname(command), prefix=".sandbox.")
+        try:
+            with os.fdopen(fd, "wb") as f:
+                f.write(data)
+            os.chmod(staged, 0o755)
+            os.replace(staged, command)
+        except BaseException:
+            os.unlink(staged)
+            raise
+        return True
 
     def build_result(self):
-        """Build the updated template config in <tmp>/result, marker included,
-        and check it. Returns its path and the notes to print once it's
-        written (see migration_notes)."""
-        # The "name" in devcontainer.json belongs to this repo, not the
-        # template: put this repo's into the template versions, so no update
-        # ever changes it. A new repo gets its folder name.
-        name_line = self.local_name_line()
-        theirs = self.export_config(self.head, "theirs")
-        installing = not os.path.isdir(self.config)
-        if installing:
-            set_name_value(theirs, os.fsencode(os.path.basename(self.workspace)))
-            out("No .devcontainer/ yet; installing the template config.")
-            base_dir = None
-        else:
-            if name_line:
-                set_name_line(theirs, name_line)
-            base_dir = self.base_config(name_line)
-        has_local = os.path.isdir(self.local)
-        if base_dir and has_local:
-            out(f"Updating from template commit {self.base} to {self.head}.")
-            self.refuse_local_edits(base_dir)
-        elif base_dir:
-            out(f"Migrating from template commit {self.base} (old layout, no {LOCAL}/) to {self.head}.")
+        """Build the installed config from <source> in <tmp>/result, marker
+        included, and check it; returns its path."""
         result = os.path.join(self.tmp, "result")
-        copy_tree(theirs, result)
-        if has_local:
-            copy_tree(self.local, os.path.join(result, LOCAL))
-        elif os.path.isdir(theirs + ".skeleton"):
-            copy_tree(theirs + ".skeleton", os.path.join(result, LOCAL))
-        with open(os.path.join(result, MARKER_NAME), "w") as f:
-            f.write(f"url={TEMPLATE_URL}\ncommit={self.head}\n")
-        # main is pushed to directly, not only through merge-draft, so check
-        # what lands here, local/ included.
+        if os.path.lexists(result):
+            shutil.rmtree(result)
+        template = os.path.join(self.source, TEMPLATE_DIR)
+        copy_tree(template, result, leave_out=LOCAL)
+        # The "name" in devcontainer.json belongs to this repo, not the
+        # template: no update ever changes it. A new repo gets its folder name.
+        name_line = self.local_name_line()
+        if name_line:
+            set_name_line(result, name_line)
+        elif not os.path.isdir(self.config):
+            set_name_value(result, os.fsencode(os.path.basename(self.workspace)))
+        local = self.local if os.path.isdir(self.local) else os.path.join(template, LOCAL)
+        if os.path.isdir(local):
+            copy_tree(local, os.path.join(result, LOCAL))
+        shutil.copyfile(os.path.join(self.source, MARKER_NAME), os.path.join(result, MARKER_NAME))
+        # What lands here runs on this host, local/ included.
         if not check_config(result):
             die("not updating: the updated template config fails the merge checks "
-                f"(template commit {self.head}).")
-        return result, ([] if has_local or installing else self.migration_notes(base_dir, result))
-
-    def base_config(self, name_line):
-        """The template config at the template version, with this repo's
-        "name", or None when there's no usable template version."""
-        if not self.base:
-            err(f"sandbox: .devcontainer/ has no {MARKER_NAME}, so local edits to core and features/ "
-                "can't be found; offering a full replace of them.")
-            return None
-        if call(["git", "-C", self.repo, "cat-file", "-e", self.base + "^{commit}"], sink=[]) != 0:
-            err(f"sandbox: template commit {self.base} isn't in the template repo, so local edits to core "
-                "and features/ can't be found; offering a full replace of them.")
-            return None
-        base_dir = self.export_config(self.base, "template")
-        if name_line:
-            set_name_line(base_dir, name_line)
-        return base_dir
-
-    def refuse_local_edits(self, base_dir):
-        """Refuse if anything in core or features/ differs from <base_dir>:
-        update would overwrite it."""
-        def owned(directory):
-            return {path: entry for path, entry in tree_entries(directory)
-                    if not path.startswith(f"./{LOCAL}/") and path != f"./{MARKER_NAME}"}
-        template, yours = owned(base_dir), owned(self.config)
-        edited = [path for path in sorted(set(template) | set(yours))
-                  if not (path in template and path in yours and same_file(template[path], yours[path]))]
-        if edited:
-            err(f"sandbox: not updating: these files differ from the template version "
-                f"(template commit {self.base}):")
-            for path in edited:
-                err(f"  .devcontainer/{path[2:]}")
-            err(f"Core and features/ belong to the template and 'sandbox update' overwrites them. "
-                f"Move your changes to .devcontainer/{LOCAL}/, then update again.")
-            sys.exit(1)
-
-    def migration_notes(self, base_dir, result):
-        """What to do by hand after migrating from the old layout to <result>:
-        enable the former core parts that are optional features now, and port
-        your edits to the old template version <base_dir> (None if unknown)."""
-        notes = []
-        names = [name for name in FORMER_CORE_FEATURES
-                 if os.path.isdir(os.path.join(result, "features", name))]
-        if names:
-            one = len(names) == 1
-            refs = ",\n".join(f'        "./features/{name}": {{}}' for name in names)
-            notes.append(f"{' and '.join(names)} {'was' if one else 'were'} part of the old core and "
-                         f"{'is an optional feature' if one else 'are optional features'} now. "
-                         f"To keep {'it' if one else 'them'}, enable {'it' if one else 'them'} in "
-                         f".devcontainer/{LOCAL}/devcontainer-feature.json, then run 'sandbox rebuild':\n"
-                         f'    "dependsOn": {{\n{refs}\n    }}')
-        if base_dir is None:
-            return notes
-        edits = self.old_edits(base_dir)
-        if not edits:
-            return notes + [f"You had no changes to the old template config (template commit {self.base})."]
-        return notes + [f"Your changes to the old template config (template commit {self.base}); "
-                        f"port them to .devcontainer/{LOCAL}/ by hand:\n{edits}"]
-
-    def old_edits(self, base_dir):
-        """Your edits to the old template version <base_dir>, as a diff."""
-        yours = os.path.join(self.tmp, "yours")
-        copy_tree(self.config, yours)
-        rc, diff = capture(["diff", "-ruN", "-x", MARKER_NAME, os.path.basename(base_dir), "yours"],
-                           cwd=self.tmp)
-        if rc > 1:
-            die("couldn't diff your old template config.")
-        return diff
-
-    def confirm(self, result):
-        """Show the diff from .devcontainer/ to <result>; exit unless you answer y."""
-        empty = os.path.join(self.tmp, "empty")
-        os.makedirs(empty, exist_ok=True)
-        current = self.config if os.path.isdir(self.config) else empty
-        call(["diff", "-ruN", current, result])
-        out()
-        out(f"Template commit: {self.head}")
-        answer = read_answer(f"Write this to {self.config}? [y/N] ")
-        if answer != "y":
-            out("Not updated; nothing changed.")
-            sys.exit(0)
+                f"({describe_marker(self.marker_text())}).")
+        return result
 
     def write(self, result):
         """Make .devcontainer/ a copy of <result>, an existing local/ left alone."""
@@ -798,16 +826,6 @@ class Update:
         keep = LOCAL if os.path.isdir(self.local) else None
         empty_dir(self.config, leave_out=keep)
         copy_tree(result, self.config, leave_out=keep)
-
-    def refuse_template_repo(self):
-        rc, remotes = self.git("remote")
-        for remote in remotes.split():
-            url = self.git("remote", "get-url", remote)[1]
-            # Released on GitHub, developed on GitLab.
-            if re.fullmatch(r".*[:/](QuiteChridi|schmidiandchridi-group)/devcontainer-template(\.git)?",
-                            url, re.DOTALL):
-                die("this is the template repo; change its template config with "
-                    "'just draft' and 'just merge-draft'.")
 
     def local_name_line(self):
         """The "name" line of this repo's devcontainer.json, or b"" without one."""
@@ -820,31 +838,20 @@ class Update:
                     return line
         return b""
 
-    def export_config(self, commit, name):
-        """Extract the template config at <commit> into <tmp>/<name>, without
-        the template repo's own local/ and skeleton/. The skeleton of local/,
-        if any, goes to <tmp>/<name>.skeleton."""
-        tree = os.path.join(self.tmp, f"{name}.tree")
-        os.makedirs(tree, exist_ok=True)
-        flush()
-        archive = subprocess.Popen(["git", "-C", self.repo, "archive", commit, ".devcontainer"],
-                                   stdout=subprocess.PIPE)
-        tar_rc = subprocess.run(["tar", "-x", "-C", tree], stdin=archive.stdout).returncode
-        archive.stdout.close()
-        archive_rc = archive.wait()
-        if archive_rc != 0 or tar_rc != 0:
-            sys.exit(tar_rc or archive_rc)
-        target = os.path.join(self.tmp, name)
-        os.rename(os.path.join(tree, ".devcontainer"), target)
-        if os.path.isdir(os.path.join(target, SKELETON)):
-            os.rename(os.path.join(target, SKELETON), target + ".skeleton")
-        for entry in TEMPLATE_REPO_ONLY:
-            path = os.path.join(target, entry)
-            if os.path.isdir(path) and not os.path.islink(path):
-                shutil.rmtree(path)
-            elif os.path.lexists(path):
-                os.unlink(path)
-        return target
+
+def describe_marker(text):
+    """What a template version marker says was installed, in a few words."""
+    fields = dict(line.split("=", 1) for line in text.splitlines() if "=" in line)
+    if "from" in fields:
+        dirty = " with uncommitted changes" if fields.get("dirty") == "yes" else ""
+        return f"{fields['from']} at {fields.get('commit') or 'no commit'}{dirty}"
+    return f"release {fields.get('version')}"
+
+
+def release_key(version):
+    """Sorts releases by version; anything else (unreleased) comes first."""
+    m = RELEASE_RE.fullmatch(version)
+    return tuple(int(part) for part in m.groups()) if m else (-1,)
 
 
 def set_name_line(directory, line):
@@ -921,13 +928,11 @@ def is_exec(path):
     return os.access(path, os.X_OK)
 
 
-def set_exec(path, executable):
-    """Like chmod +x or chmod -x: the umask's bits are left alone."""
-    umask = os.umask(0)
-    os.umask(umask)
-    bits = 0o111 & ~umask
-    mode = stat.S_IMODE(os.stat(path).st_mode)
-    os.chmod(path, mode | bits if executable else mode & ~bits)
+def same_tree(a, b):
+    """Whether the directories <a> and <b> hold the same files (see same_file)
+    and nothing else."""
+    ea, eb = dict(tree_entries(a)), dict(tree_entries(b))
+    return ea.keys() == eb.keys() and all(same_file(ea[path], eb[path]) for path in ea)
 
 
 def help_text():
@@ -999,6 +1004,9 @@ def main(args):
 
     engine, args = parse_engine(args)
     command = args[0] if args else ""
+    if command == "--version":
+        out(f"sandbox {VERSION}")
+        sys.exit(0)
     if command in ("-h", "--help", "help"):
         print_help(args[1:])
     # Only reads files, so unlike the other commands it runs anywhere, CI included.
@@ -1018,9 +1026,16 @@ def main(args):
         die("not inside a git repo.")
     sandbox = Sandbox(workspace, engine or os.environ.get("SANDBOX_ENGINE", ""))
 
-    # Doesn't need the devcontainers CLI: it only talks to the container engine.
+    # These don't need the devcontainers CLI: forward only talks to the
+    # container engine, update only to git.
     if command == "forward":
         sandbox.forward(args[1:])
+    if command == "update":
+        sandbox.update(args[1:])
+        sys.exit(0)
+    if command == UPDATE_CONFIG:
+        sandbox.update_config(args[1:])
+        sys.exit(0)
 
     if shutil.which("devcontainer") is None:
         die("the devcontainers CLI isn't installed. Install it with: npm install -g @devcontainers/cli")
@@ -1035,8 +1050,6 @@ def main(args):
         sandbox.agent(["claude"] + args[1:])
     elif command == "agy":
         sandbox.agent(["agy", "--dangerously-skip-permissions"] + args[1:])
-    elif command == "update":
-        sandbox.update()
     else:
         die(f"unknown command '{command}'. Run 'sandbox help' for the commands.")
 

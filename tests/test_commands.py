@@ -87,7 +87,8 @@ class GuardTest(CommandTestCase):
 
     def test_refuses_without_the_devcontainers_cli(self):
         path = self.path_without("devcontainer")
-        for args in [(), ("verify",), ("claude",), ("rebuild",), ("update",)]:
+        # update needs only git.
+        for args in [(), ("verify",), ("claude",), ("rebuild",)]:
             with self.subTest(args=args):
                 r = self.run_sandbox(*args, env={"PATH": path})
                 self.assertFails(r, output_contains=["devcontainers CLI isn't installed",
@@ -441,15 +442,6 @@ class AgentConfigHostPathsTest(CommandTestCase):
         self.enable("features/stack", "./" + self.FEATURE)
         self.run_sandbox("verify")
         self.assertHostFoldersExist()
-
-    def test_the_old_layout_still_gets_the_host_files(self):
-        # Without local/, the old core mounts the rules files and skills folders.
-        shutil.rmtree(str(self.repo / ".devcontainer" / "local"))
-        self.run_sandbox("verify")
-        for rules in [".claude/CLAUDE.md", ".gemini/GEMINI.md"]:
-            self.assertEqual((self.home / rules).read_text(), "")
-        for skills in [".claude/skills", ".gemini/config/skills"]:
-            self.assertTrue((self.home / skills).is_dir())
 
     def test_feature_metadata_that_isnt_strict_JSON_is_refused(self):
         write(self.repo / ".devcontainer" / "local" / "devcontainer-feature.json",

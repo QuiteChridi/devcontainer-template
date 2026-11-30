@@ -1,4 +1,4 @@
-"""The parts of the sandbox check, .devcontainer/check-sandbox.py, that can be
+"""The parts of the sandbox check, template/check-sandbox.py, that can be
 tested anywhere, CI included: the mount checks on sample mountinfo text (a CI
 container can't reproduce the sandbox's mounts).
 
@@ -17,7 +17,7 @@ from pathlib import Path
 
 from support import ROOT, environ_without_git, write
 
-CHECK = ROOT / ".devcontainer" / "check-sandbox.py"
+CHECK = ROOT / "template" / "check-sandbox.py"
 
 WS = "/workspaces/app"
 HOME = "/home/vscode"
@@ -545,19 +545,24 @@ class EnabledFeatureChecksTest(unittest.TestCase):
 
 
 class TemplateConfigTest(unittest.TestCase):
-    """This repo's template config, as the sandbox check reads it."""
+    """The template config in template/, as the sandbox check reads it."""
 
-    DC = ROOT / ".devcontainer"
+    DC = ROOT / "template"
     # Strict JSON: whether the devcontainers CLI takes comments in Feature
     # metadata is unverified, and the sandbox command reads it with json.
-    FEATURES = [DC / "local", DC / "skeleton" / "local"] + sorted((DC / "features").iterdir())
+    FEATURES = [DC / "local"] + sorted((DC / "features").iterdir())
 
-    def test_this_repos_local_enables_every_feature(self):
+    def test_every_feature_enabled_declares_its_mounts_and_helpers(self):
         features = ["python", "claude", "github", "gitlab", "agy", "github-axi", "lavish-axi", AGENT_CONFIG]
-        self.assertEqual(call("enabled_features", str(self.DC)),
-                         [str(self.DC / "local")] + [str(self.DC / "features" / f) for f in features])
-        self.assertEqual(call("declared_mounts", str(self.DC)), FEATURES_DECLARED)
-        self.assertEqual(call("declared_credential_helpers", str(self.DC)), ["gh", "glab"])
+        with tempfile.TemporaryDirectory() as tmp:
+            dc = Path(tmp) / ".devcontainer"
+            shutil.copytree(str(self.DC), str(dc))
+            write(dc / "local" / "devcontainer-feature.json", json.dumps(
+                {"id": "local", "dependsOn": {"./features/" + f: {} for f in features}}))
+            self.assertEqual(call("enabled_features", str(dc)),
+                             [str(dc / "local")] + [str(dc / "features" / f) for f in features])
+            self.assertEqual(call("declared_mounts", str(dc)), FEATURES_DECLARED)
+            self.assertEqual(call("declared_credential_helpers", str(dc)), ["gh", "glab"])
 
     def test_each_features_mounts_are_the_ones_its_sandbox_check_declares(self):
         # String form only: the object form silently drops "readonly": true.
@@ -580,13 +585,9 @@ class TemplateConfigTest(unittest.TestCase):
         metadata = json.loads((self.DC / "features" / AGENT_CONFIG / "devcontainer-feature.json").read_text())
         self.assertEqual(metadata["installsAfter"], ["./features/claude", "./features/agy"])
 
-    def test_the_skeleton_of_local_is_a_no_op_feature(self):
-        with tempfile.TemporaryDirectory() as tmp:
-            dc = Path(tmp) / ".devcontainer"
-            write(dc / "local" / "devcontainer-feature.json",
-                  (self.DC / "skeleton" / "local" / "devcontainer-feature.json").read_text())
-            self.assertEqual(call("enabled_features", str(dc)), [str(dc / "local")])
-            self.assertEqual(call("declared_mounts", str(dc)), [])
+    def test_the_templates_local_is_a_no_op_feature(self):
+        self.assertEqual(call("enabled_features", str(self.DC)), [str(self.DC / "local")])
+        self.assertEqual(call("declared_mounts", str(self.DC)), [])
 
     def test_every_feature_is_named_after_its_folder(self):
         for folder in self.FEATURES:
