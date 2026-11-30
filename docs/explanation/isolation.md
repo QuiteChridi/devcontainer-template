@@ -32,6 +32,5 @@ These may be addressed in the future.
 - Under rootful Docker without a user namespace, root in the sandbox is root on the host.`vscode` can become root in the container with `sudo`. If the agent manages to escape the container it will be root on the host. It is also able to create root-owned scripts in shared directories (while scripts created via rootless podman will always be user owned). Prefer rootless Podman.
 - `.git` hooks and config (`core.hooksPath`, `core.fsmonitor`, `core.sshCommand`, `includeIf`, ...) are writable by the sandbox and run on the host when you push or run git there.
 - A feature's named volume is shared and writable, so one sandbox can change config (settings, hooks, aliases) that the others use.
-- With `mount-host-agent-config`, the host's `~/.claude` and `~/.gemini` are mounted writable: the agent can read the host login and write hooks, plugins and settings that run on the host the next time you use Claude Code or Antigravity there.
 - No network firewall (allowlist): the agent can still send repo content out.
 - Launchers other than the sandbox command (such as VS Code) may forward your SSH agent or git config into the container and don't run the sandbox check.

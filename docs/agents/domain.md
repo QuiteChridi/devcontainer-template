@@ -27,6 +27,10 @@ When your output names a domain concept (in an issue title, a refactor proposal,
 
 If the concept you need isn't in the glossary yet, that's a signal: either you're inventing language the project doesn't use (reconsider) or there's a real gap (note it for `/domain-modeling`).
 
+## Write a glossary entry
+
+An entry says what a term is, in one or two sentences, followed by an `_Avoid_` line of rejected synonyms. Paths, commands, behaviour and decisions go in `docs/` and `docs/adr/`. `tests/test_glossary.py` checks the length and the absence of code spans.
+
 ## Flag ADR conflicts
 
 If your output contradicts an existing ADR, surface it explicitly rather than silently overriding:
