@@ -2,6 +2,8 @@
 `sandbox`, `rebuild`, `verify`, `claude` and `agy`, plus unknown commands
 and the choice of container engine. `help` is in test_help.py."""
 
+import json
+import shutil
 import unittest
 
 from support import SandboxTestCase, git, in_container, write
@@ -22,6 +24,11 @@ class CommandTestCase(SandboxTestCase):
     @property
     def flags(self):
         return ["--docker-path", self.engine, "--workspace-folder", self.ws]
+
+    @property
+    def up_flags(self):
+        """Podman builds without BuildKit (buildah#6503)."""
+        return self.flags + (["--buildkit", "never"] if self.engine == "podman" else [])
 
     def make_repo(self, name="repo", config='{}\n', **kwargs):
         """A repo whose template config (if any) has the in-sandbox check."""
@@ -80,7 +87,8 @@ class GuardTest(CommandTestCase):
 
     def test_refuses_without_the_devcontainers_cli(self):
         path = self.path_without("devcontainer")
-        for args in [(), ("verify",), ("claude",), ("rebuild",), ("update",)]:
+        # update needs only git.
+        for args in [(), ("verify",), ("claude",), ("rebuild",)]:
             with self.subTest(args=args):
                 r = self.run_sandbox(*args, env={"PATH": path})
                 self.assertFails(r, output_contains=["devcontainers CLI isn't installed",
@@ -109,7 +117,7 @@ class GuardTest(CommandTestCase):
         sub.mkdir(parents=True)
         r = self.run_sandbox("verify", cwd=sub)
         self.assertEqual(r.returncode, 0, r.stderr)
-        self.assertEqual(self.devcontainer_calls()[0], ["up"] + self.flags)
+        self.assertEqual(self.devcontainer_calls()[0], ["up"] + self.up_flags)
 
     def test_an_unknown_command_is_refused_with_a_pointer_to_help(self):
         r = self.run_sandbox("frobnicate")
@@ -122,7 +130,7 @@ class ShellTest(CommandTestCase):
     def test_a_new_container_gets_the_sandbox_check_then_zsh(self):
         r = self.run_sandbox()
         self.assertEqual(r.returncode, 0, r.stderr)
-        self.assertEqual(self.devcontainer_calls()[0], ["up"] + self.flags)
+        self.assertEqual(self.devcontainer_calls()[0], ["up"] + self.up_flags)
         self.assertEqual(self.exec_commands(), [CHECK, ["zsh"]])
         self.assertIn("ok    in-sandbox check\nok    no published ports (host side)\n", r.stdout)
         self.assertTrue(r.stdout.endswith("fake devcontainer: ran zsh\n"), r.stdout)
@@ -137,7 +145,7 @@ class ShellTest(CommandTestCase):
         self.add_container(self.ws, status="stopped")
         r = self.run_sandbox()
         self.assertEqual(r.returncode, 0, r.stderr)
-        self.assertEqual(self.devcontainer_calls()[0], ["up"] + self.flags)
+        self.assertEqual(self.devcontainer_calls()[0], ["up"] + self.up_flags)
         self.assertEqual(self.exec_commands(), [["zsh"]])
 
     def test_another_repos_container_doesnt_count(self):
@@ -208,7 +216,7 @@ class RebuildTest(CommandTestCase):
         self.add_container(self.ws, cid="old")
         r = self.run_sandbox("rebuild")
         self.assertEqual(r.returncode, 0, r.stderr)
-        self.assertEqual(self.devcontainer_calls()[0], ["up"] + self.flags + ["--remove-existing-container"])
+        self.assertEqual(self.devcontainer_calls()[0], ["up"] + self.up_flags + ["--remove-existing-container"])
         self.assertEqual(self.exec_commands(), [CHECK, ["zsh"]])
         self.assertIn("ok    no published ports (host side)", r.stdout)
         self.assertIn("GIT_AUTHOR_NAME=Test", self.remote_env(["zsh"]))
@@ -225,7 +233,7 @@ class VerifyTest(CommandTestCase):
     def test_starts_the_sandbox_and_runs_both_parts_of_the_check(self):
         r = self.run_sandbox("verify")
         self.assertEqual(r.returncode, 0, r.stderr)
-        self.assertEqual(self.devcontainer_calls()[0], ["up"] + self.flags)
+        self.assertEqual(self.devcontainer_calls()[0], ["up"] + self.up_flags)
         self.assertEqual(self.exec_commands(), [CHECK])
         self.assertEqual(r.stdout, "fake devcontainer: created c0ffee\n"
                                    "ok    in-sandbox check\n"
@@ -294,7 +302,7 @@ class UpTest(CommandTestCase):
         r = self.run_sandbox("up")
         self.assertEqual(r.returncode, 0, r.stderr)
         self.assertEqual(self.devcontainer_calls(),
-                         [["up"] + self.flags, ["exec"] + self.flags + CHECK])
+                         [["up"] + self.up_flags, ["exec"] + self.flags + CHECK])
         self.assertEqual(r.stdout, "fake devcontainer: created c0ffee\n"
                                    "ok    in-sandbox check\n"
                                    "ok    no published ports (host side)\n")
@@ -436,11 +444,24 @@ class DownTest(CommandTestCase):
 
 
 class ClaudeTest(CommandTestCase):
+    """`sandbox claude`. Claude Code is the optional feature features/claude."""
+
+    FIND = ["sh", "-c", "command -v claude"]
+    MISSING = ("sandbox: claude isn't installed in the sandbox. Enable the claude feature: add "
+               '"./features/claude": {} to "dependsOn" in .devcontainer/local/devcontainer-feature.json, '
+               "then run 'sandbox rebuild'.")
+
+    def test_refuses_with_a_hint_when_claude_isnt_in_the_sandbox(self):
+        r = self.run_sandbox("claude", env={"FAKE_MISSING": "claude"})
+        self.assertEqual(r.returncode, 1)
+        self.assertEqual(r.stderr, self.MISSING + "\n")
+        self.assertEqual(r.stdout, "")
+        self.assertEqual(self.exec_commands(), [CHECK, self.FIND])
 
     def test_starts_claude_after_the_check_passes(self):
         r = self.run_sandbox("claude")
         self.assertEqual(r.returncode, 0, r.stderr)
-        self.assertEqual(self.exec_commands(), [CHECK, ["claude"]])
+        self.assertEqual(self.exec_commands(), [CHECK, self.FIND, ["claude"]])
         # Only claude's own output: up and the passing check stay quiet.
         self.assertEqual(r.stdout, "fake devcontainer: ran claude\n")
 
@@ -448,7 +469,7 @@ class ClaudeTest(CommandTestCase):
         self.add_container(self.ws)
         self.run_sandbox("claude")
         self.run_sandbox("claude")
-        self.assertEqual(self.exec_commands(), [CHECK, ["claude"], CHECK, ["claude"]])
+        self.assertEqual(self.exec_commands(), [CHECK, self.FIND, ["claude"], CHECK, self.FIND, ["claude"]])
 
     def test_passes_its_arguments_to_claude(self):
         r = self.run_sandbox("claude", "--resume", "two words", "-p")
@@ -485,18 +506,29 @@ class AgyTest(CommandTestCase):
     """`sandbox agy`: like `sandbox claude`, for Antigravity."""
 
     AGY = ["agy", "--dangerously-skip-permissions"]
+    FIND = ["sh", "-c", "command -v agy"]
+    MISSING = ("sandbox: agy isn't installed in the sandbox. Enable the agy feature: add "
+               '"./features/agy": {} to "dependsOn" in .devcontainer/local/devcontainer-feature.json, '
+               "then run 'sandbox rebuild'.")
+
+    def test_refuses_with_a_hint_when_agy_isnt_in_the_sandbox(self):
+        r = self.run_sandbox("agy", env={"FAKE_MISSING": "agy"})
+        self.assertEqual(r.returncode, 1)
+        self.assertEqual(r.stderr, self.MISSING + "\n")
+        self.assertEqual(r.stdout, "")
+        self.assertEqual(self.exec_commands(), [CHECK, self.FIND])
 
     def test_starts_agy_unrestricted_after_the_check_passes(self):
         r = self.run_sandbox("agy")
         self.assertEqual(r.returncode, 0, r.stderr)
-        self.assertEqual(self.exec_commands(), [CHECK, self.AGY])
+        self.assertEqual(self.exec_commands(), [CHECK, self.FIND, self.AGY])
         self.assertEqual(r.stdout, "fake devcontainer: ran agy --dangerously-skip-permissions\n")
 
     def test_checks_an_existing_container_every_time(self):
         self.add_container(self.ws)
         self.run_sandbox("agy")
         self.run_sandbox("agy")
-        self.assertEqual(self.exec_commands(), [CHECK, self.AGY, CHECK, self.AGY])
+        self.assertEqual(self.exec_commands(), [CHECK, self.FIND, self.AGY, CHECK, self.FIND, self.AGY])
 
     def test_passes_its_arguments_to_agy(self):
         r = self.run_sandbox("agy", "two words", "-p")
@@ -520,28 +552,100 @@ class AgyTest(CommandTestCase):
         self.assertEqual(self.exec_commands(), [CHECK])
 
 
-class GeminiHostPathsTest(CommandTestCase):
-    """The Antigravity bind mounts need their host files before `devcontainer up`."""
+class AgentConfigHostPathsTest(CommandTestCase):
+    """The bind mounts of mount-host-agent-config need their host folders
+    before `devcontainer up`; without the feature the host isn't touched."""
 
-    def test_up_creates_the_missing_host_files(self):
+    FEATURE = "features/mount-host-agent-config"
+    FOLDERS = [".claude", ".gemini"]
+
+    def setUp(self):
+        super().setUp()
+        self.enable("local", "./" + self.FEATURE)
+        self.enable(self.FEATURE)
+
+    def enable(self, feature, *depends_on):
+        """Write the metadata of the local Feature <feature> (a folder in
+        .devcontainer/) with the Features it depends on."""
+        metadata = {"id": feature.split("/")[-1], "version": "1.0.0",
+                    "dependsOn": {ref: {} for ref in depends_on}}
+        write(self.repo / ".devcontainer" / feature / "devcontainer-feature.json", json.dumps(metadata))
+
+    def assertHostFoldersExist(self):
+        for folder in self.FOLDERS:
+            with self.subTest(folder=folder):
+                self.assertTrue((self.home / folder).is_dir())
+
+    def test_without_the_feature_the_host_isnt_touched(self):
+        self.enable("local", "./features/agy", "./features/claude", "ghcr.io/devcontainers/features/node:1")
+        self.enable("features/agy")
+        self.enable("features/claude")
         r = self.run_sandbox("verify")
         self.assertEqual(r.returncode, 0, r.stderr)
-        self.assertTrue((self.home / ".gemini" / "config" / "skills").is_dir())
-        self.assertEqual((self.home / ".gemini" / "GEMINI.md").read_text(), "")
+        self.assertFalse((self.home / ".gemini").exists())
+        self.assertFalse((self.home / ".claude").exists())
 
-    def test_existing_host_files_are_left_alone(self):
-        write(self.home / ".gemini" / "GEMINI.md", "my rules\n")
-        write(self.home / ".gemini" / "config" / "skills" / "a.md", "a skill\n")
+    def test_the_feature_enabled_through_another_feature_counts(self):
+        self.enable("local", "./features/stack")
+        self.enable("features/stack", "./" + self.FEATURE)
         self.run_sandbox("verify")
-        self.assertEqual((self.home / ".gemini" / "GEMINI.md").read_text(), "my rules\n")
-        self.assertEqual((self.home / ".gemini" / "config" / "skills" / "a.md").read_text(), "a skill\n")
+        self.assertHostFoldersExist()
 
-    def test_a_symlinked_GEMINI_md_is_kept(self):
-        (self.home / ".gemini").mkdir()
-        (self.home / ".gemini" / "GEMINI.md").symlink_to(self.home / "elsewhere.md")
+    def test_feature_metadata_that_isnt_strict_JSON_is_refused(self):
+        write(self.repo / ".devcontainer" / "local" / "devcontainer-feature.json",
+              '// a comment\n{"id": "local"}\n')
+        r = self.run_sandbox("verify")
+        self.assertRefused(r, ".devcontainer/local/devcontainer-feature.json: not valid JSON "
+                              "(Feature metadata takes no comments or trailing commas): ")
+
+    def test_feature_metadata_that_isnt_an_object_is_refused(self):
+        write(self.repo / ".devcontainer" / "local" / "devcontainer-feature.json", "[]\n")
+        self.assertRefused(self.run_sandbox("verify"),
+                           ".devcontainer/local/devcontainer-feature.json: must be an object")
+
+    def test_a_missing_enabled_feature_is_refused(self):
+        self.enable("local", "./features/nope")
+        self.assertRefused(self.run_sandbox("verify"),
+                           ".devcontainer/features/nope/devcontainer-feature.json: no such file")
+
+    def test_a_depends_on_that_isnt_an_object_is_refused(self):
+        write(self.repo / ".devcontainer" / "local" / "devcontainer-feature.json",
+              '{"id": "local", "dependsOn": ["./features/agy"]}\n')
+        self.assertRefused(self.run_sandbox("verify"),
+                           '.devcontainer/local/devcontainer-feature.json: "dependsOn" must be an object')
+
+    def test_a_local_feature_outside_devcontainer_is_refused(self):
+        self.enable("local", "../../elsewhere")
+        self.assertRefused(self.run_sandbox("verify"), '.devcontainer/local/devcontainer-feature.json: '
+                                                       'dependsOn "../../elsewhere" is outside .devcontainer/')
+
+    def assertRefused(self, r, message):
+        """Refused before `devcontainer up`, host untouched."""
+        self.assertFails(r, "sandbox: " + message)
+        self.assertEqual(self.devcontainer_calls(), [])
+        self.assertFalse((self.home / ".gemini").exists())
+        self.assertFalse((self.home / ".claude").exists())
+
+    def test_up_creates_only_the_missing_host_folders(self):
+        r = self.run_sandbox("verify")
+        self.assertEqual(r.returncode, 0, r.stderr)
+        for folder in self.FOLDERS:
+            with self.subTest(folder=folder):
+                self.assertEqual(list((self.home / folder).iterdir()), [])
+
+    def test_existing_host_folders_are_left_alone(self):
+        files = [self.home / folder / "CLAUDE.md" for folder in self.FOLDERS]
+        for file in files:
+            write(file, "mine\n")
         self.run_sandbox("verify")
-        self.assertTrue((self.home / ".gemini" / "GEMINI.md").is_symlink())
-        self.assertFalse((self.home / "elsewhere.md").exists())
+        self.assertEqual([file.read_text() for file in files], ["mine\n"] * len(files))
+
+    def test_a_symlinked_host_folder_is_kept(self):
+        (self.home / "dotfiles" / "gemini").mkdir(parents=True)
+        (self.home / ".gemini").symlink_to(self.home / "dotfiles" / "gemini")
+        self.run_sandbox("verify")
+        self.assertTrue((self.home / ".gemini").is_symlink())
+        self.assertEqual(list((self.home / "dotfiles" / "gemini").iterdir()), [])
 
 
 class EngineTest(CommandTestCase):
@@ -551,7 +655,7 @@ class EngineTest(CommandTestCase):
     def assertUsesEngine(self, r, engine):
         self.engine = engine
         self.assertEqual(r.returncode, 0, r.stderr)
-        self.assertEqual(self.devcontainer_calls()[0], ["up"] + self.flags)
+        self.assertEqual(self.devcontainer_calls()[0], ["up"] + self.up_flags)
         self.assertEqual(self.exec_commands(), [CHECK])
         other = "docker" if engine == "podman" else "podman"
         self.assertEqual(self.calls(other), [])
@@ -559,6 +663,23 @@ class EngineTest(CommandTestCase):
 
     def test_podman_is_the_default_when_both_are_installed(self):
         self.assertUsesEngine(self.run_sandbox("verify"), "podman")
+
+    def test_podman_builds_without_buildkit(self):
+        # Its RUN --mount steps commit /tmp as 755 (buildah#6503).
+        self.run_sandbox("rebuild", input="\n")
+        up = self.devcontainer_calls()[0]
+        self.assertEqual(up[up.index("--buildkit") + 1], "never")
+
+    def test_the_build_never_reads_stdin(self):
+        # Without BuildKit, podman asks on a terminal which registry the CLI's
+        # short image name dev_container_feature_content_temp comes from.
+        r = self.run_sandbox("rebuild", input="typed\n")
+        self.assertNotIn("up read stdin", r.stderr)
+
+    def test_docker_keeps_buildkit(self):
+        self.engine = "docker"
+        self.run_sandbox("--engine", "docker", "rebuild", input="\n")
+        self.assertNotIn("--buildkit", self.devcontainer_calls()[0])
 
     def test_docker_is_the_fallback_without_podman(self):
         r = self.run_sandbox("verify", env={"PATH": self.path_without("podman")})
@@ -582,7 +703,7 @@ class EngineTest(CommandTestCase):
         self.engine = "docker"
         r = self.run_sandbox("--engine", "docker", "agy")
         self.assertEqual(r.returncode, 0, r.stderr)
-        self.assertEqual(self.exec_commands(), [CHECK, ["agy", "--dangerously-skip-permissions"]])
+        self.assertEqual(self.exec_commands(), [CHECK, AgyTest.FIND, AgyTest.AGY])
 
     def test_an_unsupported_engine_is_refused(self):
         for args, env in [(["--engine", "bogus"], {}), (["--engine=bogus"], {}), ([], {"SANDBOX_ENGINE": "bogus"})]:

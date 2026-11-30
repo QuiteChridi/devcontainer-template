@@ -2,7 +2,7 @@
 
 A devcontainer template that sandboxes AI agents (**Claude Code** and **Antigravity `agy`**). The repo in which the sandbox is launched is mounted into the container, so the agent can only see the repo (plus the explicitly mounted agent configuration), not the rest of your machine.
 
-The repo has two parts: the `.devcontainer/` folder (the template config), which is copied into your repo to launch the sandbox, and `bin/sandbox` (the sandbox command), which is installed on your machine and wraps the devcontainers CLI.
+The repo has two parts: the template config in `template/`, which `sandbox update` installs into your repo's `.devcontainer/` to launch the sandbox, and `bin/sandbox` (the sandbox command), which is installed on your machine and wraps the devcontainers CLI.
 
 ## Scope
 **Agents:** 
@@ -18,17 +18,21 @@ The repo has two parts: the `.devcontainer/` folder (the template config), which
 ## Getting started (host)
 Prerequisites:
 - [devcontainers CLI](https://github.com/devcontainers/cli): `npm install -g @devcontainers/cli`
-- [`just`](https://github.com/casey/just)
 - Python 3.9 or newer
 
-1. Clone this repo and run `just install` in it. This copies the sandbox command to `~/.local/bin`; run it again to update.
+1. Install the sandbox command once, from a [release](https://github.com/QuiteChridi/devcontainer-template/tags) (replace `vX.Y.Z`), to a folder on your `PATH`:
+
+       mkdir -p ~/.local/bin && curl -fsSL -o ~/.local/bin/sandbox https://raw.githubusercontent.com/QuiteChridi/devcontainer-template/vX.Y.Z/bin/sandbox && chmod 755 ~/.local/bin/sandbox
+
+   From then on, `sandbox update` updates it.
 2. So that typing `claude` or `agy` on the host never starts it there by accident, add this to your `~/.zshrc` or `~/.bashrc`:
 
        claude() { sandbox claude "$@"; }
        agy() { sandbox agy "$@"; }
 
-3. In your repo, run `sandbox update`. It shows the template config it will add and asks before writing it. Commit it.
-4. Run `sandbox claude` (or `sandbox agy`). The first run builds the container, runs the sandbox check, and starts the agent only if the check passes.
+3. In your repo, run `sandbox update`. It installs the latest release of the sandbox command and the template config into `.devcontainer/`, without asking; review it with `git diff` before you commit.
+4. A fresh sandbox has no agent or tool. Enable the ones you need, such as `claude`, in `.devcontainer/local/devcontainer-feature.json` ([optional features](docs/how-to/change-the-config.md#enable-an-optional-feature)). Commit.
+5. Run `sandbox claude` (or `sandbox agy`). The first run builds the container, runs the sandbox check, and starts the agent only if the check passes.
 
 Commit inside the sandbox, push from the host. One repo per sandbox.
 

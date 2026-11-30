@@ -2,9 +2,10 @@
 # Fake devcontainers CLI for the tests. `up` creates the container for the fake
 # podman (in $FAKE_STATE) unless it exists, recreates it with
 # --remove-existing-container, and leaves it $FAKE_UP_STATUS (default
-# running). `exec` of the in-sandbox check
-# prints $FAKE_CHECK_OUTPUT and exits $FAKE_CHECK_RC; any other `exec` only says
-# what it ran. Every call is logged to $FAKE_LOG.
+# running), and reports on stderr any input it reads. `exec` of the in-sandbox check
+# prints $FAKE_CHECK_OUTPUT and exits $FAKE_CHECK_RC; `exec sh -c "command -v
+# <cmd>"` fails for the commands in $FAKE_MISSING (space-separated) and prints
+# a path for any other; any other `exec` only says what it ran. Every call is logged to $FAKE_LOG.
 set -u
 printf -v line '\x1f%s' "$@"
 printf 'devcontainer%s\n' "$line" >> "$FAKE_LOG"
@@ -15,7 +16,7 @@ cmd="${1:-}"
 folder="" remove=no
 while [ $# -gt 0 ]; do
     case "$1" in
-        --docker-path|--remote-env) shift 2 ;;
+        --docker-path|--remote-env|--buildkit) shift 2 ;;
         --workspace-folder) folder="$2"; shift 2 ;;
         --remove-existing-container) remove=yes; shift ;;
         *) break ;;
@@ -23,6 +24,7 @@ while [ $# -gt 0 ]; do
 done
 case "$cmd" in
     up)
+        if IFS= read -r -t 1 typed; then echo "fake devcontainer: up read stdin: $typed" >&2; fi
         status="${FAKE_UP_STATUS:-running}"
         if [ "$remove" = no ] && awk -v ws="$folder" '$2 == ws { found = 1 } END { exit !found }' "$containers"; then
             awk -v ws="$folder" -v st="$status" '$2 == ws { $3 = st } { print }' "$containers" > "$containers.new"
@@ -38,6 +40,13 @@ case "$cmd" in
         if [ "$*" = "python3 .devcontainer/check-sandbox.py" ]; then
             printf '%s\n' "${FAKE_CHECK_OUTPUT-ok    in-sandbox check}"
             exit "${FAKE_CHECK_RC:-0}"
+        fi
+        if [ $# -eq 3 ] && [ "$1" = sh ] && [ "$2" = -c ] && [ "${3#command -v }" != "$3" ]; then
+            case " ${FAKE_MISSING:-} " in
+                *" ${3#command -v } "*) exit 1 ;;
+            esac
+            echo "/usr/local/bin/${3#command -v }"
+            exit 0
         fi
         echo "fake devcontainer: ran $*"
         ;;

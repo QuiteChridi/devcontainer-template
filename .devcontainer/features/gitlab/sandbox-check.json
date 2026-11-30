@@ -1,0 +1,1 @@
+{"mounts": [{"target": "/home/vscode/.config/glab-cli", "type": "volume"}], "credential_helpers": ["glab"]}

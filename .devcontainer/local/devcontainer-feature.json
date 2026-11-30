@@ -1,0 +1,16 @@
+{
+    "id": "local",
+    "version": "1.0.0",
+    "name": "Per-repo overrides",
+    "dependsOn": {
+        "./features/python": {},
+        "./features/claude": {},
+        "./features/github": {},
+        "./features/gitlab": {},
+        "./features/agy": {},
+        "./features/github-axi": {},
+        "./features/lavish-axi": {},
+        "./features/mount-host-agent-config": {}
+    },
+    "options": {}
+}

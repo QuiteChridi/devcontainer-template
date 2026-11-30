@@ -1,29 +1,24 @@
 #!/usr/bin/env python3
 """Development tasks for this template repo. Run on the HOST, through `just`.
 
-    bin/dev install      copy the sandbox command to ~/.local/bin after showing what changes
-    bin/dev draft        copy the template config into the config draft, where the sandbox may edit it
-    bin/dev merge-draft  review the config draft and, on confirmation, make it the template config
+    bin/dev release X.Y.Z  tag this commit on main, once its pipeline passed, as the
+                           release vX.Y.Z, and push the tag
 
 This file is writable from the sandbox; read changes to it before running it.
-It is not part of the template config, so repos that copy .devcontainer/ don't get it.
 Current Python, standard library only (docs/adr/0002-scripts-are-stdlib-python.md).
 """
 
-import filecmp
+import json
 import os
-import shutil
+import re
 import subprocess
 import sys
-import tempfile
 from pathlib import Path
 
 # abspath, not resolve: the same path as just's justfile_directory().
 WORKSPACE = Path(os.path.abspath(__file__)).parent.parent
-CONFIG = WORKSPACE / ".devcontainer"
-DRAFT = WORKSPACE / ".devcontainer-draft"
-SANDBOX_SOURCE = WORKSPACE / "bin" / "sandbox"
-INSTALLED = Path.home() / ".local" / "bin" / "sandbox"
+REMOTE = "origin"
+VERSION_RE = re.compile(r"(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)")
 
 
 def die(message):
@@ -39,189 +34,62 @@ def require_host():
         die("Run this on the host, not inside the container.")
 
 
-def ask(question):
-    """True only for the answer "y". Like bash's `read -p`, the question shows
-    only on a terminal, and no answer at all (end of input) fails."""
-    if sys.stdin.isatty():
-        sys.stderr.write(question)
-        sys.stderr.flush()
-    line = sys.stdin.readline()
-    if not line.endswith("\n"):
-        sys.exit(1)
-    return line.strip(" \t\n") == "y"
+def git(*args, check=True):
+    r = subprocess.run(["git", "-C", str(WORKSPACE)] + list(args), stdout=subprocess.PIPE, text=True)
+    if check and r.returncode != 0:
+        sys.exit(r.returncode)
+    return r
 
 
-def same_file(a, b):
-    try:
-        return filecmp.cmp(str(a), str(b), shallow=False)
-    except OSError:
-        return False
+def release_key(tag):
+    m = VERSION_RE.fullmatch(tag[1:]) if tag.startswith("v") else None
+    return tuple(int(part) for part in m.groups()) if m else None
 
 
-def same_tree(a, b):
-    """Like `diff -r`: the same names, and files with the same contents; modes don't count."""
-    names = sorted(os.listdir(str(a)))
-    if names != sorted(os.listdir(str(b))):
-        return False
-    for name in names:
-        pa, pb = os.path.join(str(a), name), os.path.join(str(b), name)
-        if os.path.isdir(pa) and os.path.isdir(pb):
-            if not same_tree(pa, pb):
-                return False
-        elif not (os.path.isfile(pa) and os.path.isfile(pb) and same_file(pa, pb)):
-            return False
-    return True
-
-
-def copy_tree(src, dst):
-    """Copy the contents of <src> into <dst> (created if missing), symlinks as
-    symlinks. Like `cp -R --preserve=mode,timestamps src/. dst/` (modes, ACLs and
-    timestamps), but it also copies the other extended attributes, such as
-    SELinux labels."""
-    shutil.copytree(str(src), str(dst), symlinks=True, dirs_exist_ok=True)
-
-
-def empty_dir(path):
-    for entry in os.scandir(str(path)):
-        if entry.is_dir(follow_symlinks=False):
-            shutil.rmtree(entry.path)
-        else:
-            os.unlink(entry.path)
-
-
-def install():
+def release(version):
+    """Tag HEAD as the release v<version> and push the tag, if HEAD is on main
+    of origin, the working tree is clean and HEAD's pipeline on main passed.
+    The tag is what `sandbox update` installs in other repos."""
     require_host()
-    with tempfile.TemporaryDirectory() as tmp:
-        # Snapshot first, so the sandbox can't change the script between review and install.
-        staged = Path(tmp) / "sandbox"
-        shutil.copyfile(str(SANDBOX_SOURCE), str(staged))
-        if INSTALLED.exists() and same_file(INSTALLED, staged):
-            print("{} is up to date.".format(INSTALLED))
-            return
-        subprocess.run(["diff", "-uN", str(INSTALLED), str(staged)])
-        print()
-        print("This script runs on this host, in every repo you start a sandbox for.")
-        if not ask("Install it to {}? [y/N] ".format(INSTALLED)):
-            print("Not installed; nothing changed.")
-            return
-        # A copy, never a symlink: the source is writable from the sandbox. Written
-        # next to the target and renamed over it, so a symlink there is replaced.
-        INSTALLED.parent.mkdir(parents=True, exist_ok=True)
-        fd, new = tempfile.mkstemp(dir=str(INSTALLED.parent), prefix=".sandbox.")
-        try:
-            with os.fdopen(fd, "wb") as out, open(str(staged), "rb") as src:
-                shutil.copyfileobj(src, out)
-            os.chmod(new, 0o755)
-            os.replace(new, str(INSTALLED))
-        except BaseException:
-            os.unlink(new)
-            raise
-    print("Installed {}.".format(INSTALLED))
-    if str(INSTALLED.parent) not in os.environ.get("PATH", "").split(":"):
-        print("Note: {} isn't on your PATH.".format(INSTALLED.parent))
-
-
-def draft():
-    require_host()
-    if os.path.lexists(str(DRAFT)):
-        die("A config draft already exists at {}; merge or delete it first.".format(DRAFT))
-    copy_tree(CONFIG, DRAFT)
-    print("Config draft created at {}".format(DRAFT))
-
-
-def choose_difftool():
-    # Only a fixed list of tools, never the variable itself, so it can't run arbitrary commands.
-    difftool = os.environ.get("MERGE_DRAFT_DIFFTOOL", "")
-    has_meld = shutil.which("meld") is not None
-    if difftool == "":
-        # Meld when it can open a window, e.g. not over plain SSH; git diff otherwise.
-        display = os.environ.get("DISPLAY", "") + os.environ.get("WAYLAND_DISPLAY", "")
-        return "meld" if has_meld and display else "git"
-    if difftool == "git":
-        return difftool
-    if difftool == "meld":
-        if not has_meld:
-            die("MERGE_DRAFT_DIFFTOOL=meld, but meld isn't on your PATH.")
-        return difftool
-    die("Unsupported MERGE_DRAFT_DIFFTOOL '{}'; leave it unset or use 'meld' or 'git'.".format(difftool))
-
-
-def merge_draft():
-    require_host()
-    if not DRAFT.is_dir():
-        die("No config draft at {}; create one with 'just draft'.".format(DRAFT))
-    difftool = choose_difftool()
-    # Snapshot the draft outside the workspace and check, show and merge only the
-    # snapshot, so the sandbox can't change it between review and merge.
-    with tempfile.TemporaryDirectory() as tmp:
-        review = Path(tmp)
-        staged = review / "draft"
-        copy_tree(DRAFT, staged)
-        # The merge checks come from the installed sandbox command, not bin/sandbox:
-        # the sandbox can change bin/sandbox, the installed copy only 'just install' changes.
-        if not os.access(str(INSTALLED), os.X_OK):
-            die("{} isn't installed, and it runs the merge checks; run 'just install' first.".format(INSTALLED))
-        if not same_file(INSTALLED, SANDBOX_SOURCE):
-            print("Note: {} differs from bin/sandbox; the merge checks use the installed copy. "
-                  "Run 'just install' to update it.".format(INSTALLED), file=sys.stderr)
-
-        def check_staged():
-            if subprocess.run([str(INSTALLED), "check-config", str(staged)]).returncode != 0:
-                die("Refusing to merge.")
-
-        check_staged()
-        if same_tree(CONFIG, staged):
-            print("The config draft matches the template config; nothing to merge.")
-            return
-        # Show a copy of the template config next to the snapshot, so both sides get short paths.
-        copy_tree(CONFIG, review / "config")
-        if difftool == "meld":
-            code = subprocess.run(["meld", str(review / "config"), str(staged)]).returncode
-            if code != 0:
-                sys.exit(code)
-            # Edits made in Meld land in the snapshot, so check it again.
-            check_staged()
-            if same_tree(CONFIG, staged):
-                print("After your edits, the config draft matches the template config; nothing to merge.")
-                return
-        else:
-            # GIT_DIR keeps git from finding a repo, so it reads only system and global
-            # config: the workspace's .git/config and a .git in the snapshot are writable
-            # from the sandbox and could set a pager or diff command that runs on the host.
-            env = dict(os.environ, GIT_DIR="/nonexistent")
-            code = subprocess.run(["git", "diff", "--no-index", "--color", "config", "draft"],
-                                  cwd=str(review), env=env).returncode
-            if code not in (0, 1):
-                sys.exit(1)
-        print()
-        if not ask("Replace the template config with the config draft? [y/N] "):
-            print("Not merged; nothing changed.")
-            return
-        # Mirror the snapshot exactly, deletions included. Replace the contents, not
-        # the directory: the running sandbox's read-only mount is bound to this one.
-        empty_dir(CONFIG)
-        copy_tree(staged, CONFIG)
-    shutil.rmtree(str(DRAFT))
-    print("Merged. Run 'sandbox rebuild' for the sandbox to pick up the change.")
-
-
-TASKS = {"install": install, "draft": draft, "merge-draft": merge_draft}
+    if not VERSION_RE.fullmatch(version):
+        die("usage: bin/dev release X.Y.Z")
+    tag = "v" + version
+    if git("status", "--porcelain", "--untracked-files=all").stdout:
+        die("The working tree isn't clean; commit or stash first, so the release is what's on main.")
+    git("fetch", "--quiet", "--tags", REMOTE, "main")
+    head = git("rev-parse", "HEAD").stdout.strip()
+    if git("merge-base", "--is-ancestor", head, "FETCH_HEAD", check=False).returncode != 0:
+        die("{} isn't on main of {}; release only what's been merged there.".format(head, REMOTE))
+    releases = [t for t in git("tag", "--list", "v*").stdout.split() if release_key(t)]
+    if releases:
+        last = max(releases, key=release_key)
+        if release_key(tag) <= release_key(last):
+            die("{} isn't above the last release {}.".format(tag, last))
+    # glab resolves :id from this repo's GitLab remote.
+    r = subprocess.run(["glab", "api", "projects/:id/pipelines?sha={}&ref=main".format(head)],
+                       cwd=str(WORKSPACE), stdout=subprocess.PIPE, text=True)
+    if r.returncode != 0:
+        die("Couldn't ask GitLab for the pipeline of {}.".format(head))
+    pipelines = json.loads(r.stdout)
+    if not pipelines:
+        die("There's no pipeline for {} on main; wait for it.".format(head))
+    # The newest one comes first.
+    status = pipelines[0].get("status")
+    if status != "success":
+        die("The pipeline for {} is {}; release only a commit whose pipeline passed.".format(head, status))
+    git("tag", "--annotate", "--message", "Release " + tag, tag, head)
+    if git("push", "--quiet", REMOTE, "refs/tags/" + tag, check=False).returncode != 0:
+        git("tag", "--delete", tag)
+        die("Couldn't push {}; the local tag is deleted again.".format(tag))
+    print("Released {} ({}).".format(tag, head))
 
 
 def main(argv):
-    # Line-buffered, so what this prints keeps its place among the output of diff, git and meld.
-    sys.stdout.reconfigure(line_buffering=True)
-    if len(argv) != 1 or argv[0] not in TASKS:
-        print("usage: bin/dev {}".format("|".join(TASKS)), file=sys.stderr)
-        return 2
-    try:
-        TASKS[argv[0]]()
-    except OSError as e:
-        print("bin/dev: {}".format(e), file=sys.stderr)
-        return 1
-    except KeyboardInterrupt:
-        return 130
-    return 0
+    if len(argv) == 2 and argv[0] == "release":
+        release(argv[1])
+        return 0
+    print("usage: bin/dev release X.Y.Z", file=sys.stderr)
+    return 2
 
 
 if __name__ == "__main__":
