@@ -10,7 +10,7 @@ List it in `dependsOn`, with a path relative to `.devcontainer/`:
 
 ```json
 "dependsOn": {
-    "./features/python": {}
+    "./features/uv-python": {}
 }
 ```
 

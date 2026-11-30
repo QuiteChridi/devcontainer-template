@@ -1,5 +1,5 @@
 {
-    "id": "python",
+    "id": "uv-python",
     "version": "1.0.0",
     "name": "Python (uv)",
     "description": "Installs uv, which manages Python versions, virtual environments and packages."

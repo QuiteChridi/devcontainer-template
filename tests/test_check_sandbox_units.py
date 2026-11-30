@@ -553,7 +553,7 @@ class TemplateConfigTest(unittest.TestCase):
     FEATURES = [DC / "local"] + sorted((DC / "features").iterdir())
 
     def test_every_feature_enabled_declares_its_mounts_and_helpers(self):
-        features = ["python", "claude", "github", "gitlab", "agy", "github-axi", "lavish-axi", AGENT_CONFIG]
+        features = ["uv-python", "claude", "github", "gitlab", "agy", "github-axi", "lavish-axi", AGENT_CONFIG]
         with tempfile.TemporaryDirectory() as tmp:
             dc = Path(tmp) / ".devcontainer"
             shutil.copytree(str(self.DC), str(dc))
