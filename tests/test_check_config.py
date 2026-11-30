@@ -1,5 +1,5 @@
-"""`sandbox check-config <dir>`: the merge checks that merge-draft, sandbox
-update and CI run on a template config."""
+"""`sandbox check-config <dir>`: the merge checks that sandbox update and CI
+run on a template config."""
 
 import os
 import shutil
@@ -18,7 +18,7 @@ class CheckConfigTest(SandboxTestCase):
         super().setUp()
         # A fresh copy of this repo's template config per test.
         self.config = self.tmp / "config"
-        shutil.copytree(str(ROOT / ".devcontainer"), str(self.config))
+        shutil.copytree(str(ROOT / "template"), str(self.config))
         # It runs anywhere, even inside a container without SANDBOX_TEST.
         del self.env["SANDBOX_TEST"]
 

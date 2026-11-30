@@ -16,11 +16,11 @@ include:
 secret_detection:
   stage: secret-detection
 
-# Run the merge checks on the template config for everything that reaches main,
-# not only for changes that go through `just merge-draft`. main is mirrored to
-# GitHub, where sandbox update copies .devcontainer/ from into other repos and
-# runs it on their hosts. The mirror doesn't wait for this job, and anyone who
-# can push can change this file, so it catches mistakes; it isn't a gate.
+# Run the merge checks on the template config (template/) for everything that
+# reaches main. Other repos install only releases (tags vX.Y.Z, mirrored to
+# GitHub), and `just release` tags only a commit whose pipeline passed. That is
+# a convention, not a gate: a maintainer can push a v* tag without it, and
+# anyone who can push can change this file.
 # It also runs the tests, which need no container; the sandbox check's tests of
 # the real mounts run only inside a sandbox, so they are skipped here.
 merge-checks:
@@ -35,4 +35,4 @@ merge-checks:
     # with SANDBOX_PYTHON. Everything else runs on the image's Python, which must
     # not be newer than the sandbox image's.
     - su ci -c 'uv python install 3.9.25'
-    - su ci -c 'export SANDBOX_PYTHON="$(uv python find --managed-python 3.9.25)" && "$SANDBOX_PYTHON" --version && python3 --version && "$SANDBOX_PYTHON" bin/sandbox check-config .devcontainer && python3 -m unittest discover -s tests -v'
+    - su ci -c 'export SANDBOX_PYTHON="$(uv python find --managed-python 3.9.25)" && "$SANDBOX_PYTHON" --version && python3 --version && "$SANDBOX_PYTHON" bin/sandbox check-config template && python3 -m unittest discover -s tests -v'

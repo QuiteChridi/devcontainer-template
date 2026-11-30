@@ -1,0 +1,1 @@
+{"mounts": [{"target": "/home/vscode/.config/gh", "type": "volume"}], "credential_helpers": ["gh"]}

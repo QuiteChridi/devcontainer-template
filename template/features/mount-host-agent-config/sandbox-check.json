@@ -1,0 +1,4 @@
+{"mounts": [
+    {"target": "/home/vscode/.claude", "type": "bind", "overrides": true},
+    {"target": "/home/vscode/.gemini", "type": "bind", "overrides": true}
+]}

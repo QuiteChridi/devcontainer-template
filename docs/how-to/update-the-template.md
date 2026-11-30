@@ -1,9 +1,9 @@
 # Update the template config
 
-Bring a repo's `.devcontainer/` up to date with the template repo's `main`. `sandbox update` doesn't merge ([ADR 0003](../adr/0003-per-repo-config-is-a-local-feature.md)):
+Bring the sandbox command and a repo's `.devcontainer/` up to date with a release of the template repo: a tag `vX.Y.Z` that ships both under one version. Repos update only from releases, never from a branch. `sandbox update` doesn't merge ([ADR 0003](../adr/0003-per-repo-config-is-a-local-feature.md)):
 
-- Core and `features/` (everything but `local/`) belong to the template: they're written as the template has them. Only the `"name"` in `devcontainer.json` is kept; a new repo gets its folder name.
-- `.devcontainer/local/` belongs to your repo: update creates it from the template's `skeleton/local/` (which stays in the template repo) when it's missing and never reads or changes it afterwards, even when the skeleton changes. Your changes go there: [Change the template config](change-the-config.md).
+- Core and `features/` (everything but `local/`) belong to the template: they're written as the template config has them, and edits there are overwritten. Only the `"name"` in `devcontainer.json` is kept; a new repo gets its folder name.
+- `.devcontainer/local/` belongs to your repo: update creates it from the template config's `local/` when it's missing and never reads or changes it afterwards. Your changes go there: [Change the template config](change-the-config.md).
 
 ## Steps
 
@@ -12,26 +12,18 @@ Bring a repo's `.devcontainer/` up to date with the template repo's `main`. `san
 
        sandbox update
 
-3. If it refuses because files outside `local/` differ from the template version (changed, added, deleted or another mode), move those changes to `local/`, commit, and run it again.
-4. Read the diff it shows. Whatever is on `main` ends up running on your host, so read it even though the merge checks passed.
-5. Confirm.
-6. Commit, then run `sandbox rebuild` to use the new config.
+   It installs the highest release; `sandbox update --version vX.Y.Z` installs that one. If the release is newer than your sandbox command, it replaces the command first, then the new command writes `.devcontainer/`. It shows no diff and asks nothing; it refuses, writing nothing, if the result fails the merge checks. Run again at the same release, it writes nothing.
+3. Read `git diff .devcontainer`; it runs on your host.
+4. Commit, then run `sandbox rebuild` to use the new config.
 
 To undo an update before committing:
 
     git checkout .devcontainer && git clean -fd .devcontainer
 
-## Without a template version
+`.devcontainer/.template-version` records what was installed (the template version): the template repo's URL, the release and its commit. `sandbox --version` prints the sandbox command's release.
 
-`sandbox update` records the template commit it applied in `.devcontainer/.template-version` (the template version) and compares core and `features/` against it to find your edits. Without a template version (a repo that copied the template by hand), or when that commit is gone from the template repo, it can't tell your edits apart and offers a full replace of core and `features/`, which deletes local-only files there.
+## From a template repo checkout
 
-## From the old layout
-
-A repo on the old layout (a template version but no `local/`) gets core, `features/` and `local/` from the skeleton. After writing, update prints what to do by hand:
-
-- It names the parts of the old core that are optional features now, with the `dependsOn` entries that enable them in `local/devcontainer-feature.json`. Without them, `sandbox claude` and `sandbox agy` refuse and the tools aren't installed.
-- It prints your edits to the old template version as a diff. Port them into `local/` by hand.
-
-Then commit and run `sandbox rebuild`.
+`sandbox update --from <checkout>` installs the sandbox command and template config of a local template repo checkout instead, as its working tree has them, uncommitted changes included. The template version then records the checkout's path, its commit and whether it had uncommitted changes, and `sandbox --version` prints `unreleased` until the next update from a release replaces the command. Use it to try a change to the template ([Change the template config](change-the-config.md#in-this-template-repo)); read `git diff` in the checkout first, since both run on your host.
 
 What `sandbox update` does exactly: `sandbox help --full`.

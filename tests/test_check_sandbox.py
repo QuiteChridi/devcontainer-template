@@ -14,7 +14,9 @@ from support import ROOT, environ_without_git
 
 CHECK = ROOT / ".devcontainer" / "check-sandbox.py"
 
-ALL_OK = [
+# The lines every sandbox prints, whatever local/ enables; the features it
+# enables add their own lines.
+CORE_OK = [
     "ok    in a user namespace (container root is not host root)",
     "ok    workspace is owned by and writable for vscode user",
     "ok    no host ~/.ssh",
@@ -22,23 +24,12 @@ ALL_OK = [
     "ok    only workspace, .devcontainer and declared mounts are mounted",
     "ok    no forwarded auth env vars (SSH agent, askpass, IDE IPC, tokens)",
     "ok    no forwarded auth sockets in /tmp",
-    "ok    git credential helpers are only the declared ones: gh, glab",
     "ok    .devcontainer is read-only",
-    "ok    sandbox-check.json of local/ and its features is valid",
-    "ok    ~/.config/gh is a writable named volume (declared by features/github)",
-    "ok    ~/.config/gh is writable (declared by features/github)",
-    "ok    ~/.config/glab-cli is a writable named volume (declared by features/gitlab)",
-    "ok    ~/.config/glab-cli is writable (declared by features/gitlab)",
-    "ok    ~/.claude is a writable bind (declared by features/mount-host-agent-config)",
-    "ok    ~/.claude is writable (declared by features/mount-host-agent-config)",
-    "ok    ~/.gemini is a writable bind (declared by features/mount-host-agent-config)",
-    "ok    ~/.gemini is writable (declared by features/mount-host-agent-config)",
-    "ok    CLAUDE_CONFIG_DIR is ~/.claude (features/claude)",
 ]
 
 AUTH_ENV = "no forwarded auth env vars (SSH agent, askpass, IDE IPC, tokens)"
 GIT_SETTINGS = "git config has no include/ssh/askpass settings"
-HELPERS = "git credential helpers are only the declared ones: gh, glab"
+HELPERS_PREFIXES = ("git credential helpers are only the declared ones: ", "no git credential helpers")
 CLAUDE_CONFIG_DIR = "CLAUDE_CONFIG_DIR is ~/.claude (features/claude)"
 
 
@@ -59,7 +50,15 @@ def in_this_repos_sandbox():
                      "runs only inside this repo's sandbox ({}/ isn't mounted here)".format(CHECK.parent))
 class SandboxCheckTest(unittest.TestCase):
 
-    def run_check(self, env=None, unset=(), git_config=()):
+    @classmethod
+    def setUpClass(cls):
+        # What this sandbox prints as it is: the expected lines of every test.
+        cls.all_ok = cls.run_check().stdout.splitlines()
+        cls.helpers = next((line[len("ok    "):] for line in cls.all_ok
+                            if line[len("ok    "):].startswith(HELPERS_PREFIXES)), None)
+
+    @staticmethod
+    def run_check(env=None, unset=(), git_config=()):
         """Run the check from the workspace, as the sandbox command does, with
         extra env vars and git config entries (through GIT_CONFIG_COUNT)."""
         full = {k: v for k, v in environ_without_git().items() if k not in unset}
@@ -75,21 +74,32 @@ class SandboxCheckTest(unittest.TestCase):
     def assertOnlyFails(self, result, *descriptions):
         """Exactly <descriptions> fail; every other line stays ok."""
         expected = []
-        for line in ALL_OK:
+        for line in self.all_ok:
             desc = line[len("ok    "):]
             expected.append("FAIL  " + desc if desc in descriptions else line)
+        self.assertTrue(set(descriptions) <= {line[len("ok    "):] for line in self.all_ok}, descriptions)
         self.assertEqual(result.stdout.splitlines(), expected)
         self.assertEqual(result.returncode, 1)
 
+    def require_helpers(self, *names):
+        if self.helpers != HELPERS_PREFIXES[0] + ", ".join(names):
+            self.skipTest("local/ doesn't allow exactly the credential helpers " + ", ".join(names))
+
+    def require_line(self, description):
+        if "ok    " + description not in self.all_ok:
+            self.skipTest("local/ doesn't enable the check: " + description)
+
     def test_every_line_is_ok_as_is(self):
         r = self.run_check()
-        self.assertEqual(r.stdout.splitlines(), ALL_OK)
-        self.assertEqual(r.returncode, 0)
+        self.assertEqual(r.returncode, 0, r.stdout)
+        self.assertEqual([line for line in r.stdout.splitlines() if not line.startswith("ok    ")], [])
+        self.assertTrue(set(CORE_OK) <= set(r.stdout.splitlines()), r.stdout)
+        self.assertIsNotNone(self.helpers, r.stdout)
 
     def test_the_result_doesnt_depend_on_the_working_directory(self):
         r = subprocess.run(["python3", str(CHECK)], cwd="/", capture_output=True, text=True, timeout=60,
                            env=environ_without_git())
-        self.assertEqual(r.stdout.splitlines(), ALL_OK)
+        self.assertEqual(r.stdout.splitlines(), self.all_ok)
         self.assertEqual(r.returncode, 0)
 
     def test_each_forwarded_auth_env_var_fails(self):
@@ -103,7 +113,7 @@ class SandboxCheckTest(unittest.TestCase):
 
     def test_an_empty_auth_env_var_is_ok(self):
         r = self.run_check(env={"SSH_AUTH_SOCK": "", "GH_TOKEN": ""})
-        self.assertEqual(r.stdout.splitlines(), ALL_OK)
+        self.assertEqual(r.stdout.splitlines(), self.all_ok)
 
     def test_each_host_git_setting_fails(self):
         for key in ["include.path", "includeIf.gitdir:/.path", "core.sshCommand", "core.askPass",
@@ -115,21 +125,23 @@ class SandboxCheckTest(unittest.TestCase):
     def test_other_git_settings_are_ok(self):
         r = self.run_check(git_config=[("core.editor", "vi"), ("user.name", "Someone"),
                                        ("alias.include", "log")])
-        self.assertEqual(r.stdout.splitlines(), ALL_OK)
+        self.assertEqual(r.stdout.splitlines(), self.all_ok)
 
     def test_the_tracker_credential_helpers_are_ok(self):
+        self.require_helpers("gh", "glab")
         r = self.run_check(git_config=[("credential.helper", ""),
                                        ("credential.helper", "!gh auth git-credential"),
                                        ("credential.https://gitlab.com.helper", "!glab auth git-credential")])
-        self.assertEqual(r.stdout.splitlines(), ALL_OK)
+        self.assertEqual(r.stdout.splitlines(), self.all_ok)
 
     def test_a_tracker_helper_by_its_full_path_is_ok(self):
+        self.require_helpers("gh", "glab")
         found = [p for p in (os.path.join(d, "gh") for d in os.environ["PATH"].split(os.pathsep))
                  if os.access(p, os.X_OK)]
         if not found:
             self.skipTest("gh isn't installed")
         r = self.run_check(git_config=[("credential.helper", "!{} auth git-credential".format(found[0]))])
-        self.assertEqual(r.stdout.splitlines(), ALL_OK)
+        self.assertEqual(r.stdout.splitlines(), self.all_ok)
 
     def test_any_other_credential_helper_fails(self):
         for key, value in [("credential.helper", "store"),
@@ -138,26 +150,28 @@ class SandboxCheckTest(unittest.TestCase):
                            ("credential.https://example.com.helper", "cache"),
                            ("credential.helper", "gh")]:
             with self.subTest(key=key, value=value):
-                self.assertOnlyFails(self.run_check(git_config=[(key, value)]), HELPERS)
+                self.assertOnlyFails(self.run_check(git_config=[(key, value)]), self.helpers)
 
     def test_a_bad_helper_after_a_good_one_fails(self):
+        self.require_helpers("gh", "glab")
         r = self.run_check(git_config=[("credential.helper", "!gh auth git-credential"),
                                        ("credential.helper", "store")])
-        self.assertOnlyFails(r, HELPERS)
+        self.assertOnlyFails(r, self.helpers)
 
     def test_git_config_that_cant_be_read_fails(self):
         # A count without the entries makes every git config call fail.
         r = self.run_check(env={"GIT_CONFIG_COUNT": "1"})
-        self.assertOnlyFails(r, GIT_SETTINGS, HELPERS)
+        self.assertOnlyFails(r, GIT_SETTINGS, self.helpers)
 
     def test_a_missing_or_wrong_CLAUDE_CONFIG_DIR_fails(self):
+        self.require_line(CLAUDE_CONFIG_DIR)
         self.assertOnlyFails(self.run_check(unset=["CLAUDE_CONFIG_DIR"]), CLAUDE_CONFIG_DIR)
         self.assertOnlyFails(self.run_check(env={"CLAUDE_CONFIG_DIR": "/tmp/claude"}), CLAUDE_CONFIG_DIR)
 
     def test_several_failures_are_all_reported(self):
-        r = self.run_check(env={"GH_TOKEN": "x"}, unset=["CLAUDE_CONFIG_DIR"],
+        r = self.run_check(env={"GH_TOKEN": "x"},
                            git_config=[("core.sshCommand", "ssh"), ("credential.helper", "store")])
-        self.assertOnlyFails(r, AUTH_ENV, GIT_SETTINGS, HELPERS, CLAUDE_CONFIG_DIR)
+        self.assertOnlyFails(r, AUTH_ENV, GIT_SETTINGS, self.helpers)
 
 
 if __name__ == "__main__":

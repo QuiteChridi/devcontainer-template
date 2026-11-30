@@ -32,11 +32,11 @@ def environ_without_git():
     return {k: v for k, v in os.environ.items() if not k.startswith("GIT_")}
 
 
-def sandbox_command(python=None):
-    """The command that starts the sandbox command: through <python>, else
-    SANDBOX_PYTHON, else its shebang."""
+def sandbox_command(python=None, command=SANDBOX):
+    """The command that starts the sandbox command at <command>: through
+    <python>, else SANDBOX_PYTHON, else its shebang."""
     python = python or SANDBOX_PYTHON
-    return ([python] if python else []) + [str(SANDBOX)]
+    return ([python] if python else []) + [str(command)]
 
 
 def in_container():
@@ -113,12 +113,13 @@ class SandboxTestCase(unittest.TestCase):
             write(repo / ".devcontainer" / "devcontainer.json", config)
         return repo
 
-    def sandbox(self, *args, cwd, env=None, input="", timeout=30, python=None):
-        """Run the sandbox command (with <python>, if given); returns the CompletedProcess."""
+    def sandbox(self, *args, cwd, env=None, input="", timeout=30, python=None, command=SANDBOX):
+        """Run the sandbox command at <command> (with <python>, if given);
+        returns the CompletedProcess."""
         full_env = dict(self.env)
         full_env.update(env or {})
         return subprocess.run(
-            sandbox_command(python) + list(args), cwd=str(cwd), env=full_env, input=input,
+            sandbox_command(python, command) + list(args), cwd=str(cwd), env=full_env, input=input,
             capture_output=True, text=True, timeout=timeout,
         )
 
