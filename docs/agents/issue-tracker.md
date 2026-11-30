@@ -79,7 +79,11 @@ glab label create --name "state::needs-triage" --description "Maintainer needs t
   spec, no tickets, no branch, no MR. It is for repos where more than one human works. The way out is
   always the same: record the decision as a note and move the issue back to `state::needs-triage`.
 - **The issue says what and why, never how.** Implementation steps, code-level design and progress belong to the MR.
-- **Agents do not comment on issues.** Everything worth reading about the implementation goes into the MR, which is read for exactly that.
+- **Agents comment on an issue only when genuinely blocked on input.** One comment, `@`-mentioning the
+  human who can answer it, stating what is blocked and the decision that unblocks it. While that
+  question is open no reviewer is added to the MR and the work does not continue. When a human answers,
+  the agent may reply in that thread until it is closed — no new comments, no status pings, and
+  everything else about the implementation goes into the MR.
 - Issue and MR numbers are separate sequences; a bare `#42` is ambiguous unless the surface is named.
 
 ## Milestones: one umbrella per multi-issue spec
