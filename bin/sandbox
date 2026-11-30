@@ -38,7 +38,7 @@ NAME_RE = re.compile(rb"^" + SPACE + rb'*"name"' + SPACE + rb"*:")
 NAME_VALUE_RE = re.compile(rb'"name"' + SPACE + rb"*:" + SPACE + rb'*"[^"]*"')
 # The argument socat gives this script to handle one connection of a forward.
 FORWARD_CONNECTION = "_forward-connection"
-# The argument an older sandbox command, after replacing itself with this one
+# The argument the sandbox command being replaced, after replacing itself with this one
 # during `sandbox update`, gives this script to install the template config.
 UPDATE_CONFIG = "_update-config"
 # What socat's EXEC address passes through unchanged on every socat version.
@@ -55,8 +55,6 @@ COMMANDS = (
         "Before starting, if `local/` enables `mount-host-agent-config`, it creates `~/.claude/` "
         "and `~/.gemini/` (empty) on the host if missing, so the bind mounts don't fail on a host "
         "that never ran Claude Code or Antigravity.",
-        "Refuses a repo whose template config has no `.devcontainer/check-sandbox.py` (it predates "
-        "the Python sandbox check); run `sandbox update`.",
     ], None),
     ("sandbox rebuild", "remove the container, create it again, then open zsh in it", [
         "Runs the sandbox check before opening the shell, like `sandbox`. "
@@ -461,11 +459,6 @@ class Sandbox:
     def require_config(self):
         if not os.path.isfile(os.path.join(self.config, "devcontainer.json")):
             die(f"no .devcontainer/devcontainer.json in {self.workspace}.")
-        # The sandbox check was renamed with its port to Python; older template
-        # configs have only check-sandbox.sh.
-        if not os.path.isfile(os.path.join(self.config, "check-sandbox.py")):
-            die("this template config has no .devcontainer/check-sandbox.py; "
-                "it predates the Python sandbox check. Run 'sandbox update'.")
 
     def has_container(self):
         return self.containers("-a")[1] != ""

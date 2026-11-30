@@ -191,7 +191,7 @@ class UnexpectedHostMountsTest(unittest.TestCase):
 
     def test_a_declared_mount_is_expected(self):
         mounts = SANDBOX + line("/home/host/.cache/uv", HOME + "/.cache/uv", "btrfs")
-        declared = [{"target": HOME + "/.cache/uv", "type": "bind", "readonly": False, "declared_by": "python"}]
+        declared = [{"target": HOME + "/.cache/uv", "type": "bind", "readonly": False, "declared_by": "uv-python"}]
         self.assertEqual(unexpected(mounts, FEATURES_DECLARED + declared), [])
 
     def test_a_mount_below_a_declared_one_is_unexpected(self):

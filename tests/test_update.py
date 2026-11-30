@@ -35,8 +35,8 @@ TEMPLATE = {
     "notes.txt": ("notes\n", False),
     "features/agy/devcontainer-feature.json": ('{\n    "id": "agy"\n}\n', False),
     "features/agy/install.sh": ("echo agy\n", True),
-    "features/python/devcontainer-feature.json": ('{\n    "id": "python"\n}\n', False),
-    "features/python/install.sh": ("echo uv\n", True),
+    "features/uv-python/devcontainer-feature.json": ('{\n    "id": "uv-python"\n}\n', False),
+    "features/uv-python/install.sh": ("echo uv\n", True),
     "local/devcontainer-feature.json": (LOCAL, False),
     "local/install.sh": ("echo local\n", True),
 }
@@ -167,13 +167,13 @@ class FromTest(UpdateTestCase):
         self.installed(name="MyApp")
         write(self.config / "notes.txt", "my notes\n")
         write(self.config / "mine.txt", "mine\n")
-        write(self.config / "features" / "python" / "install.sh", "echo mine\n", executable=True)
+        write(self.config / "features" / "uv-python" / "install.sh", "echo mine\n", executable=True)
         os.chmod(str(self.config / "post_create.sh"), 0o644)
         self.commit_local()
         self.assertUpdated(self.update_from())
         self.assertEqual(self.local("notes.txt"), "notes\n")
         self.assertFalse((self.config / "mine.txt").exists())
-        self.assertEqual(self.local("features/python/install.sh"), "echo uv\n")
+        self.assertEqual(self.local("features/uv-python/install.sh"), "echo uv\n")
         self.assertTrue(is_executable(self.config / "post_create.sh"))
         self.assertEqual(self.local("devcontainer.json"), devcontainer_json(name="MyApp"))
 
@@ -185,14 +185,14 @@ class FromTest(UpdateTestCase):
         c2 = self.template_commit({
             "devcontainer.json": (devcontainer_json(name="Renamed", image="example:2"), False),
             "notes.txt": None,
-            "features/python/install.sh": ("echo uv 2\n", False),
+            "features/uv-python/install.sh": ("echo uv 2\n", False),
             "features/node/install.sh": ("echo node\n", True),
             "local/devcontainer-feature.json": ('{"id": "local", "new": 1}\n', False)})
         self.assertUpdated(self.update_from())
         self.assertEqual(self.local("devcontainer.json"), devcontainer_json(name="MyApp", image="example:2"))
         self.assertFalse((self.config / "notes.txt").exists())
-        self.assertEqual(self.local("features/python/install.sh"), "echo uv 2\n")
-        self.assertFalse(is_executable(self.config / "features" / "python" / "install.sh"))
+        self.assertEqual(self.local("features/uv-python/install.sh"), "echo uv 2\n")
+        self.assertFalse(is_executable(self.config / "features" / "uv-python" / "install.sh"))
         self.assertTrue(is_executable(self.config / "features" / "node" / "install.sh"))
         self.assertEqual(sorted(p.name for p in (self.config / "local").iterdir()), ["devcontainer-feature.json"])
         self.assertEqual(self.local("local/devcontainer-feature.json"), '{"id": "local", "dependsOn": {}}\n')
@@ -235,9 +235,9 @@ class FromTest(UpdateTestCase):
 
     def test_a_result_that_fails_the_merge_checks_is_refused(self):
         def template_hook():
-            self.template_change({"features/python/devcontainer-feature.json": (
-                '{"id": "python", "initializeCommand": "id"}\n', False)})
-            return "./features/python/devcontainer-feature.json"
+            self.template_change({"features/uv-python/devcontainer-feature.json": (
+                '{"id": "uv-python", "initializeCommand": "id"}\n', False)})
+            return "./features/uv-python/devcontainer-feature.json"
 
         def local_hook():
             write(self.config / "local" / "devcontainer-feature.json", '{"id": "local", "initializeCommand": "id"}\n')

@@ -102,16 +102,6 @@ class GuardTest(CommandTestCase):
                 self.assertFails(r, output_contains=[".devcontainer/devcontainer.json", str(bare.resolve())])
         self.assertEqual(self.calls("devcontainer"), [])
 
-    def test_a_template_config_without_the_python_check_gets_the_update_hint(self):
-        # Template configs from before the rename have only check-sandbox.sh.
-        old = self.make_repo("old")
-        (old / ".devcontainer" / "check-sandbox.py").rename(old / ".devcontainer" / "check-sandbox.sh")
-        for args in [(), ("verify",), ("claude",), ("rebuild",)]:
-            with self.subTest(args=args):
-                r = self.run_sandbox(*args, cwd=old)
-                self.assertFails(r, output_contains=[".devcontainer/check-sandbox.py", "sandbox update"])
-        self.assertEqual(self.calls("devcontainer"), [])
-
     def test_works_from_a_subdirectory_of_the_repo(self):
         sub = self.repo / "src" / "deep"
         sub.mkdir(parents=True)
