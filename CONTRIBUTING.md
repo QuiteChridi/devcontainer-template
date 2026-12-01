@@ -13,7 +13,13 @@ Other repos install only releases: tags `vX.Y.Z` on GitLab, mirrored to GitHub, 
 
     just release X.Y.Z
 
-It refuses a dirty tree, a commit that isn't on `main` of `origin`, a pipeline that hasn't passed (asked through `glab`) and a version that isn't above the last release; then it pushes an annotated tag. Only maintainers may push `v*` tags (a protected tag on GitLab).
+It refuses a dirty tree, a commit that isn't on `main` of `origin`, a pipeline that hasn't passed (asked through `glab`) and a version that isn't above the last release; then it pushes an annotated tag.
+
+What GitLab enforces, and what it doesn't:
+
+- `main` is protected: no force push; Maintainers may merge and push directly (for small fixes), so a commit can reach `main` without a passing pipeline. The release is the gate, not `main`.
+- A merge request can't be merged unless its pipeline passed.
+- Only Maintainers may create `v*` tags.
 
 ## Tests
 From the repo root, on the host or in the sandbox:

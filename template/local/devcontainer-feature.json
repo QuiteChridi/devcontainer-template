@@ -2,5 +2,6 @@
     "id": "local",
     "version": "1.0.0",
     "name": "Per-repo overrides",
+    "dependsOn": {},
     "options": {}
 }
