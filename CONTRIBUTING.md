@@ -34,4 +34,7 @@ this repo's sandbox and are skipped elsewhere. They run the installed
 tests on sample `mountinfo` text (`tests/test_check_sandbox_units.py`) that run
 anywhere. Run as root, the tests of unreadable files are skipped.
 
-The `merge-checks` CI job runs the sandbox command with Python 3.9  and everything else on current Python.
+The tests run the sandbox command with `SANDBOX_PYTHON` when it is set, and
+everything else on current Python. The `merge-checks` CI job and this repo's
+sandbox set it to Python 3.9.25, the oldest Python the sandbox command supports
+(ADR 0002).

@@ -9,5 +9,8 @@
         "./features/gitlab": {},
         "./features/agy": {}
     },
+    "containerEnv": {
+        "SANDBOX_PYTHON": "/usr/local/bin/python3.9"
+    },
     "options": {}
 }
