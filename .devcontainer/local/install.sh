@@ -4,3 +4,5 @@
 set -e
 apt-get update
 DEBIAN_FRONTEND=noninteractive apt-get install -y just neovim
+
+UV_PYTHON_INSTALL_DIR=/opt/uv-python UV_PYTHON_BIN_DIR=/usr/local/bin uv python install 3.9.25
