@@ -18,9 +18,10 @@ secret_detection:
 
 # Run the merge checks on the template config (template/) for everything that
 # reaches main. Other repos install only releases (tags vX.Y.Z, mirrored to
-# GitHub), and `just release` tags only a commit whose pipeline passed. That is
-# a convention, not a gate: a maintainer can push a v* tag without it, and
-# anyone who can push can change this file.
+# GitHub), and `just release` tags only a commit whose pipeline passed. A merge
+# request can't merge unless this pipeline passed, and only Maintainers may
+# create v* tags; but a maintainer can push a v* tag without `just release`,
+# and a commit can change this file (CONTRIBUTING.md "Releases").
 # It also runs the tests, which need no container; the sandbox check's tests of
 # the real mounts run only inside a sandbox, so they are skipped here.
 merge-checks:
