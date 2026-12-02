@@ -285,6 +285,154 @@ class VerifyTest(CommandTestCase):
         self.assertIn("several containers are running for {}: c0ffee beef".format(self.ws), r.stdout)
 
 
+class UpTest(CommandTestCase):
+    """`sandbox up`: create or start the sandbox and check it, no shell."""
+
+    def test_starts_the_sandbox_and_runs_the_check_without_a_shell(self):
+        r = self.run_sandbox("up")
+        self.assertEqual(r.returncode, 0, r.stderr)
+        self.assertEqual(self.devcontainer_calls(),
+                         [["up"] + self.up_flags, ["exec"] + self.flags + CHECK])
+        self.assertEqual(r.stdout, "fake devcontainer: created c0ffee\n"
+                                   "ok    in-sandbox check\n"
+                                   "ok    no published ports (host side)\n")
+
+    def test_checks_an_existing_container_too(self):
+        self.add_container(self.ws)
+        r = self.run_sandbox("up")
+        self.assertEqual(r.returncode, 0, r.stderr)
+        self.assertEqual(self.exec_commands(), [CHECK])
+
+    def test_a_published_port_fails_it(self):
+        r = self.run_sandbox("up", env={"FAKE_PORTS": "4387/tcp -> 0.0.0.0:4387"})
+        self.assertEqual(r.returncode, 1)
+        self.assertIn("      published port: 4387/tcp -> 0.0.0.0:4387\n", r.stdout)
+
+    def test_a_failing_in_sandbox_check_fails_it(self):
+        r = self.run_sandbox("up", env={"FAKE_CHECK_RC": "1", "FAKE_CHECK_OUTPUT": "FAIL  something"})
+        self.assertEqual(r.returncode, 1)
+        self.assertIn("FAIL  something\n", r.stdout)
+
+    def test_a_failed_up_stops_before_the_check(self):
+        r = self.run_sandbox("up", env={"FAKE_UP_RC": "3"})
+        self.assertEqual(r.returncode, 3)
+        self.assertEqual(self.exec_commands(), [])
+
+
+class ExecTest(CommandTestCase):
+    """`sandbox exec <cmd...>`: run a command in the running container."""
+
+    def test_runs_the_command_in_the_running_container(self):
+        self.add_container(self.ws)
+        r = self.run_sandbox("exec", "echo-ok")
+        self.assertEqual(r.returncode, 0, r.stderr)
+        self.assertEqual(self.exec_commands(), [["echo-ok"]])
+        self.assertEqual(r.stdout, "fake devcontainer: ran echo-ok\n")
+
+    def test_doesnt_run_the_sandbox_check(self):
+        self.add_container(self.ws)
+        r = self.run_sandbox("exec", "echo-ok")
+        self.assertNotIn("in-sandbox check", r.stdout)
+        self.assertNotIn(CHECK, self.exec_commands())
+
+    def test_doesnt_start_the_sandbox(self):
+        self.add_container(self.ws)
+        self.run_sandbox("exec", "echo-ok")
+        self.assertEqual([call[0] for call in self.devcontainer_calls()], ["exec"])
+
+    def test_passes_its_arguments_through(self):
+        self.add_container(self.ws)
+        self.run_sandbox("exec", "python3", "-m", "unittest", "-v")
+        self.assertEqual(self.exec_commands(), [["python3", "-m", "unittest", "-v"]])
+
+    def test_passes_the_repos_git_identity(self):
+        self.add_container(self.ws)
+        self.run_sandbox("exec", "echo-ok")
+        self.assertEqual(self.remote_env(["echo-ok"]),
+                         ["GIT_AUTHOR_NAME=Test", "GIT_COMMITTER_NAME=Test",
+                          "GIT_AUTHOR_EMAIL=test@example.com", "GIT_COMMITTER_EMAIL=test@example.com"])
+
+    def test_without_a_command_it_prints_the_usage(self):
+        self.add_container(self.ws)
+        self.assertFails(self.run_sandbox("exec"), "sandbox: usage: sandbox exec <command> [args...]")
+
+    def test_without_a_running_container_it_says_the_sandbox_isnt_running(self):
+        self.assertFails(self.run_sandbox("exec", "echo-ok"),
+                         "this repo's sandbox isn't running; start it with 'sandbox' first")
+
+    def test_a_stopped_container_doesnt_count(self):
+        self.add_container(self.ws, status="stopped")
+        self.assertFails(self.run_sandbox("exec", "echo-ok"), "isn't running")
+
+    def test_another_repos_container_doesnt_count(self):
+        other = self.make_repo("other")
+        self.add_container(str(other.resolve()), cid="beef")
+        self.assertFails(self.run_sandbox("exec", "echo-ok"), "isn't running")
+
+    def test_several_running_containers_are_refused(self):
+        self.add_container(self.ws, cid="c0ffee")
+        self.add_container(self.ws, cid="beef")
+        self.assertFails(self.run_sandbox("exec", "echo-ok"), "several containers are running")
+
+
+class DownTest(CommandTestCase):
+    """`sandbox down`: stop and remove this repo's containers."""
+
+    def ps(self):
+        return ["ps", "-q", "-a", "--filter",
+                "label=devcontainer.local_folder={}".format(self.ws)]
+
+    def test_removes_the_repos_container(self):
+        self.add_container(self.ws)
+        r = self.run_sandbox("down")
+        self.assertEqual(r.returncode, 0, r.stderr)
+        self.assertEqual(self.calls("podman"), [self.ps(), ["rm", "-f", "c0ffee"]])
+        self.assertEqual((self.state / "containers").read_text(), "")
+
+    def test_removes_a_stopped_container_too(self):
+        self.add_container(self.ws, status="stopped")
+        r = self.run_sandbox("down")
+        self.assertEqual(r.returncode, 0, r.stderr)
+        self.assertIn(["rm", "-f", "c0ffee"], self.calls("podman"))
+
+    def test_removes_every_container_of_the_repo(self):
+        self.add_container(self.ws, cid="c0ffee")
+        self.add_container(self.ws, cid="beef")
+        r = self.run_sandbox("down")
+        self.assertEqual(r.returncode, 0, r.stderr)
+        self.assertIn(["rm", "-f", "c0ffee", "beef"], self.calls("podman"))
+
+    def test_succeeds_and_says_nothing_without_containers(self):
+        r = self.run_sandbox("down")
+        self.assertEqual(r.returncode, 0, r.stderr)
+        self.assertEqual(r.stdout, "")
+        self.assertEqual(self.calls("podman"), [self.ps()])
+
+    def test_leaves_another_repos_container_alone(self):
+        other = self.make_repo("other")
+        self.add_container(str(other.resolve()), cid="beef")
+        self.add_container(self.ws, cid="c0ffee")
+        r = self.run_sandbox("down")
+        self.assertEqual(r.returncode, 0, r.stderr)
+        self.assertEqual(self.calls("podman")[-1], ["rm", "-f", "c0ffee"])
+        self.assertEqual((self.state / "containers").read_text(), "beef {} running\n".format(other.resolve()))
+
+    def test_uses_the_selected_engine(self):
+        self.add_container(self.ws)
+        r = self.run_sandbox("--engine", "docker", "down")
+        self.assertEqual(r.returncode, 0, r.stderr)
+        self.assertIn(["rm", "-f", "c0ffee"], self.calls("docker"))
+
+    def test_doesnt_need_the_devcontainers_cli(self):
+        self.add_container(self.ws)
+        r = self.run_sandbox("down", env={"PATH": self.path_without("devcontainer")})
+        self.assertEqual(r.returncode, 0, r.stderr)
+        self.assertIn(["rm", "-f", "c0ffee"], self.calls("podman"))
+
+    def test_a_failing_ps_fails_and_is_named(self):
+        self.assertFails(self.run_sandbox("down", env={"FAKE_PS_RC": "1"}), "podman ps failed.")
+
+
 class ClaudeTest(CommandTestCase):
     """`sandbox claude`. Claude Code is the optional feature features/claude."""
 

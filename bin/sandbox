@@ -56,6 +56,20 @@ COMMANDS = (
         "and `~/.gemini/` (empty) on the host if missing, so the bind mounts don't fail on a host "
         "that never ran Claude Code or Antigravity.",
     ], None),
+    ("sandbox up", "create or start the sandbox and run the sandbox check, without opening a shell", [
+        "Exits non-zero when the check fails. It is the \"make it ready\" step of a suite that "
+        "drives the sandbox without a terminal.",
+        "`sandbox verify` does exactly the same work, under the name that says what it proves.",
+    ], None),
+    ("sandbox exec <cmd...>", "run a command in the running sandbox, without the sandbox check", [
+        "Refuses without a command, and unless exactly one container of this repo is running "
+        "(start it with `sandbox up`). The contract is \"up verifies, exec runs\", so nothing is "
+        "checked here. Runs with the repo's git identity, like a shell.",
+    ], None),
+    ("sandbox down", "stop and remove this repo's sandbox container(s)", [
+        "Removes stopped containers too, the way `docker compose down` does, and exits 0 when "
+        "there is none.",
+    ], None),
     ("sandbox rebuild", "remove the container, create it again, then open zsh in it", [
         "Runs the sandbox check before opening the shell, like `sandbox`. "
         "Needed after any change to the template config.",
@@ -555,10 +569,39 @@ class Sandbox:
         self.verify_new()
         self.open_shell()
 
-    def verify_command(self):
+    def up_command(self):
+        """Create or start the sandbox and run the sandbox check, without
+        opening a shell; exits non-zero when the check fails. This is the
+        "make it ready" step of the non-interactive lifecycle."""
         self.require_config()
         self.up()
         sys.exit(0 if self.verify() else 1)
+
+    def verify_command(self):
+        """The same work as `sandbox up`, under the name that says what it
+        proves."""
+        self.up_command()
+
+    def exec_command(self, command):
+        """Run <command> in the running container. It doesn't run the sandbox
+        check: the contract is "up verifies, exec runs", so a suite driving the
+        sandbox doesn't pay for the check on every call."""
+        self.require_config()
+        if not command:
+            die("usage: sandbox exec <command> [args...]")
+        container, problem = self.find_running_container()
+        if container is None:
+            die(f"{problem}.")
+        self.open_shell(command)
+
+    def down(self):
+        """Stop and remove this repo's containers, stopped ones included, the
+        way `docker compose down` does. Succeeds when there are none."""
+        rc, ids = self.containers("-a")
+        if rc != 0:
+            die(f"{self.engine} ps failed.")
+        if ids:
+            checked([self.engine, "rm", "-f"] + ids.split("\n"))
 
     def agent(self, command):
         """Run an agent's <command> in the sandbox. The agent is the optional
@@ -1023,6 +1066,9 @@ def main(args):
     # container engine, update only to git.
     if command == "forward":
         sandbox.forward(args[1:])
+    if command == "down":
+        sandbox.down()
+        sys.exit(0)
     if command == "update":
         sandbox.update(args[1:])
         sys.exit(0)
@@ -1035,6 +1081,10 @@ def main(args):
 
     if command == "":
         sandbox.shell()
+    elif command == "up":
+        sandbox.up_command()
+    elif command == "exec":
+        sandbox.exec_command(args[1:])
     elif command == "rebuild":
         sandbox.rebuild()
     elif command == "verify":
