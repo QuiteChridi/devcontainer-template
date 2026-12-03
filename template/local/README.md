@@ -57,6 +57,12 @@ It also lists the CLIs whose git credential helper (`!<cli> auth git-credential`
 "credential_helpers": ["gh"]
 ```
 
+If something here weakens the sandbox's isolation, such as a writable bind of a host folder or a shared login, say so with a `"warning"`: one line naming what is exposed, under which condition, and the safer alternative. The sandbox command prints it as a `[WARNING]` line each time it connects:
+
+```json
+"warning": "~/notes is mounted writable: the agent can change it. Mount it readonly if it only reads."
+```
+
 ## Your own checks
 
 An optional `check.py` next to `devcontainer-feature.json` runs as part of the sandbox check, as a separate `python3` process. Print one line per check, `ok    <what>` or `FAIL  <what>`; a `FAIL` line or a non-zero exit fails the sandbox check.

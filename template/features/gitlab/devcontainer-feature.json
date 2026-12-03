@@ -2,7 +2,7 @@
     "id": "gitlab",
     "version": "1.0.0",
     "name": "GitLab CLI (glab)",
-    "description": "Installs glab and keeps its login in the glab-config volume, shared by all sandboxes. git may use glab as its credential helper.",
+    "description": "Installs glab and keeps its login in the glab-config volume, shared by all sandboxes. git may use glab as its credential helper. The agent can use the gitlab login, with all its permission. Log in with a token limited to the repos the agent needs. The login is shared between all sandboxes",
     "mounts": [
         "source=glab-config,target=/home/vscode/.config/glab-cli,type=volume"
     ],

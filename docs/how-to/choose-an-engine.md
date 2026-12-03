@@ -1,6 +1,6 @@
 # Choose the container engine
 
-By default the sandbox command uses `podman` if it's installed, else `docker`. Prefer rootless Podman: see [How the isolation works](../explanation/isolation.md) for what Docker gives up.
+By default the sandbox command uses `podman`; without Podman it refuses. Docker is opt-in ([ADR 0006](../adr/0006-docker-is-opt-in.md)): prefer rootless Podman, see [How the isolation works](../explanation/isolation.md) for what Docker gives up.
 
 For one command, pass `--engine` before the command:
 

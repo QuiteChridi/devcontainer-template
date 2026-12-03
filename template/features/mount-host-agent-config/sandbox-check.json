@@ -1,4 +1,5 @@
 {"mounts": [
     {"target": "/home/vscode/.claude", "type": "bind", "overrides": true},
     {"target": "/home/vscode/.gemini", "type": "bind", "overrides": true}
-]}
+],
+ "warning": "mount-host-agent-config feature enabled: The agent can write agent config (like a ~/.claude folder) on the host. Settings it writes there run on the host if you use you agent there. It also reads the host login."}

@@ -30,6 +30,8 @@ TEMPLATE_DIR = "template"
 COMMAND_PATH = os.path.join("bin", "sandbox")
 # The per-repo overrides in .devcontainer/.
 LOCAL = "local"
+# What local/ and an optional feature declare about themselves.
+SANDBOX_CHECK = "sandbox-check.json"
 AGENT_CONFIG_FEATURE = "mount-host-agent-config"
 AGENT_CONFIG_FOLDERS = [".claude", ".gemini"]
 # The top-level "name" line of devcontainer.json: the first line that sets a "name".
@@ -43,7 +45,13 @@ FORWARD_CONNECTION = "_forward-connection"
 UPDATE_CONFIG = "_update-config"
 # What socat's EXEC address passes through unchanged on every socat version.
 SOCAT_SAFE = re.compile(r"[A-Za-z0-9/._+-]+")
+# The engines --engine and SANDBOX_ENGINE accept; podman is the default.
 ENGINES = ("podman", "docker")
+# The warning about the one dangerous setting the sandbox command itself
+# knows; optional features and local/ declare theirs in sandbox-check.json.
+DOCKER_WARNING = ("Docker engine: if the agent breaks out of the sandbox, it is root on the host "
+                  "(rootful Docker has no user namespace). Prefer rootless Podman.")
+YELLOW, RESET = "\033[33m", "\033[0m"
 
 
 # The commands, for `sandbox help` and its --full reference. Each is (usage, the
@@ -55,6 +63,10 @@ COMMANDS = (
         "Before starting, if `local/` enables `mount-host-agent-config`, it creates `~/.claude/` "
         "and `~/.gemini/` (empty) on the host if missing, so the bind mounts don't fail on a host "
         "that never ran Claude Code or Antigravity.",
+        "Like `rebuild`, `verify`, `claude`, `agy` and `forward`, it prints a `[WARNING]` line on stderr "
+        "for each dangerous setting in effect, before the shell opens: the Docker engine, and every `\"warning\"` "
+        "in the `sandbox-check.json` of `local/` and the optional features it enables. Yellow on a "
+        "terminal, unless `NO_COLOR` is set.",
     ], None),
     ("sandbox up", "create or start the sandbox and run the sandbox check, without opening a shell", [
         "Exits non-zero when the check fails. It is the \"make it ready\" step of a suite that "
@@ -113,7 +125,8 @@ COMMANDS = (
     ("sandbox forward <port> [<host-port>]", "make <port> in the running sandbox reachable on "
      "the host's 127.0.0.1:<host-port> (default <port>) until Ctrl-C", [
         "Starts and changes nothing in the sandbox. Needs `socat` on the host. Refuses if the "
-        "sandbox isn't running or the host port is in use.",
+        "sandbox isn't running or the host port is in use. Prints the `[WARNING]` lines of the "
+        "dangerous settings in effect, like `sandbox`.",
     ], "forward-a-port.md"),
     ("sandbox check-config <dir>", "run the merge checks on a template config", [
         "Exits non-zero if they fail. Works anywhere: needs no container or repo.",
@@ -127,7 +140,7 @@ COMMANDS = (
     ], None),
 )
 ENGINE_OPTION = ("--engine podman|docker", "the container engine; default SANDBOX_ENGINE, "
-                 "else podman if installed, else docker")
+                 "else podman. Docker is never chosen without being asked for")
 USAGE = "sandbox [--engine podman|docker] [<command>] [<args>]"
 SUMMARY = "Sandbox command: start the sandbox of the git repo you're in and open a shell."
 
@@ -141,6 +154,15 @@ def err(text):
 def out(text=""):
     sys.stdout.write(text + "\n")
     sys.stdout.flush()
+
+
+def warn(text):
+    """A dangerous setting's warning line on stderr: yellow on a terminal,
+    plain text when redirected or NO_COLOR is set (no-color.org)."""
+    line = f"[WARNING] {text}"
+    if sys.stderr.isatty() and not os.environ.get("NO_COLOR"):
+        line = YELLOW + line + RESET
+    err(line)
 
 
 def die(text):
@@ -314,16 +336,17 @@ def refuse_unsupported_engine(engine):
 
 def resolve_engine(requested):
     """The container engine to use: <requested> (from --engine or
-    SANDBOX_ENGINE) if set, else podman if installed, else docker."""
+    SANDBOX_ENGINE) if set, else podman. Docker is a dangerous setting, so
+    it's never chosen without being asked for (ADR 0006)."""
     if requested:
         refuse_unsupported_engine(requested)
         if shutil.which(requested) is None:
             die(f"{requested} isn't installed.")
         return requested
-    for engine in ENGINES:
-        if shutil.which(engine) is not None:
-            return engine
-    die("neither podman nor docker is installed.")
+    if shutil.which("podman") is None:
+        die("podman isn't installed. Install rootless Podman, or opt in to Docker with "
+            "'--engine docker' or SANDBOX_ENGINE=docker.")
+    return "podman"
 
 
 def enabled_local_features(config):
@@ -382,6 +405,41 @@ def enabled_feature_names(config):
             if os.path.dirname(folder) == features}
 
 
+def declared_warnings(config):
+    """The warnings that local/ and the optional features it enables declare
+    in their sandbox-check.json ("warning"), in the order of
+    enabled_local_features (none without local/). Raises ValueError, naming
+    the file, on a sandbox-check.json that isn't a JSON object or a warning
+    that isn't one line of text. The sandbox check validates the rest of the
+    file."""
+    if not os.path.isdir(os.path.join(config, LOCAL)):
+        return []
+    root = os.path.abspath(config)
+    warnings = []
+    for folder in enabled_local_features(config):
+        path = os.path.join(folder, SANDBOX_CHECK)
+        display_path = os.path.relpath(path, os.path.dirname(root))
+        try:
+            with open(path, "rb") as f:
+                text = f.read()
+        except FileNotFoundError:
+            continue
+        try:
+            data = json.loads(text)
+        except ValueError as e:
+            raise ValueError(f"{display_path}: not valid JSON: {e}")
+        if not isinstance(data, dict):
+            raise ValueError(f"{display_path}: must be an object")
+        if "warning" not in data:
+            continue
+        warning = data["warning"]
+        # The same rule as read_sandbox_check in check-sandbox.py.
+        if not isinstance(warning, str) or not warning.strip() or "\n" in warning:
+            raise ValueError(f'{display_path}: "warning" must be one line of text')
+        warnings.append(warning)
+    return warnings
+
+
 def ensure_host_agent_config_folders(home):
     """Create the host folders the bind mounts of mount-host-agent-config
     need, so `devcontainer up` doesn't fail on a host that never ran Claude
@@ -398,6 +456,7 @@ class Sandbox:
         self.workspace = workspace
         self.requested_engine = requested_engine
         self._engine = None
+        self._warnings = None
         self.config = os.path.join(workspace, ".devcontainer")
         self.marker = os.path.join(self.config, MARKER_NAME)
 
@@ -408,6 +467,19 @@ class Sandbox:
         if self._engine is None:
             self._engine = resolve_engine(self.requested_engine)
         return self._engine
+
+    @property
+    def warnings(self):
+        """The warnings of the dangerous settings in effect, found on first
+        use: the Docker engine, then those local/ and the optional features
+        it enables declare."""
+        if self._warnings is None:
+            try:
+                declared = declared_warnings(self.config)
+            except ValueError as e:
+                die(str(e))
+            self._warnings = ([DOCKER_WARNING] if self.engine == "docker" else []) + declared
+        return self._warnings
 
     @property
     def flags(self):
@@ -463,6 +535,7 @@ class Sandbox:
             if not SOCAT_SAFE.fullmatch(part):
                 die(f"can't forward: socat can't run {part}; its path may contain only letters, "
                     "digits and /._+-")
+        self.warn_dangerous_settings()
         out(f"Forwarding 127.0.0.1:{host_port} -> sandbox:{port}, Ctrl-C to stop")
         env = dict(os.environ, SANDBOX_FORWARD_ID=container, SANDBOX_FORWARD_PORT=port,
                    SANDBOX_FORWARD_ENGINE=self.engine)
@@ -489,6 +562,8 @@ class Sandbox:
             enabled = enabled_feature_names(self.config)
         except ValueError as e:
             die(str(e))
+        # Read before anything starts, so a malformed warning stops us early.
+        self.warnings
         if AGENT_CONFIG_FEATURE in enabled:
             ensure_host_agent_config_folders(os.path.expanduser("~"))
         # Without BuildKit, podman asks on a terminal which registry the CLI's
@@ -527,12 +602,19 @@ class Sandbox:
             say(f"      {line}")
         return False
 
+    def warn_dangerous_settings(self):
+        """Warn about each dangerous setting every time we connect, last
+        before the shell, agent or check output, so it doesn't scroll away."""
+        for text in self.warnings:
+            warn(text)
+
     def open_shell(self, command=None):
         """Run a command (default zsh) in the sandbox. Commits there are made
         as you: pass only the identity git uses in this repo (repo-local and
         includeIf settings count), never the rest of your config. Other ways
         into the container don't get it."""
         command = command or ["zsh"]
+        self.warn_dangerous_settings()
         name = capture(["git", "-C", self.workspace, "config", "user.name"])[1]
         email = capture(["git", "-C", self.workspace, "config", "user.email"])[1]
         shell_flags = []
@@ -575,6 +657,7 @@ class Sandbox:
         "make it ready" step of the non-interactive lifecycle."""
         self.require_config()
         self.up()
+        self.warn_dangerous_settings()
         sys.exit(0 if self.verify() else 1)
 
     def verify_command(self):

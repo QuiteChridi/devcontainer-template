@@ -1,1 +1,2 @@
-{"mounts": [{"target": "/home/vscode/.config/glab-cli", "type": "volume"}], "credential_helpers": ["glab"]}
+{"mounts": [{"target": "/home/vscode/.config/glab-cli", "type": "volume"}], "credential_helpers": ["glab"],
+ "warning": "Gitlab feature enabled: The agent can use the gitlab login shared by all sandboxes. Log in with a fine-grained token limited to the functionality you need, or leave the feature off."}

@@ -11,6 +11,11 @@ The sandbox confines an agent to the one repo it runs in. This page explains wha
 ### Mounted directories
 The core mounts only the host repo at `/workspaces/<repo>`, writable except `.devcontainer/` (read-only; the sandbox check verifies it). An enabled optional feature or `local/` may add mounts, such as a named volume for a tool's login (per engine and shared by all its sandboxes) or binds from the host. The `description` in each feature's `devcontainer-feature.json` says what it mounts and what that exposes.
 
+## Dangerous settings
+A dangerous setting weakens the isolation. None is on by default, and the sandbox command warns about each one in effect every time it connects (see `sandbox help --full`).
+- The Docker engine, only on request ([ADR 0006](../adr/0006-docker-is-opt-in.md)).
+- An optional feature or `local/` whose `sandbox-check.json` declares a `"warning"`. Its `devcontainer-feature.json` description says what it weakens.
+
 ## The sandbox check
 The sandbox check verifies that these guarantees hold in the running sandbox. Its in-sandbox part is `.devcontainer/check-sandbox.py`; its host-side part, run by the sandbox command, fails if the container has any published port.
 
