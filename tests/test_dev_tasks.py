@@ -1,15 +1,21 @@
-"""The development task `just release X.Y.Z`: tag a commit on main whose
-pipeline passed as the release vX.Y.Z, and push the tag.
+"""The development tasks.
 
-It runs through `just` in a clone of a local origin holding a copy of this
-repo's `justfile` and `bin/`, so it never touches this repo. `glab` is a fake
-that logs its calls and prints $FAKE_PIPELINES as the GitLab API's answer.
+`just release X.Y.Z`: tag a commit on main whose pipeline passed as the release
+vX.Y.Z, and push the tag. It runs through `just` in a clone of a local origin
+holding a copy of this repo's `justfile` and `bin/`, so it never touches this
+repo. `glab` is a fake that logs its calls and prints $FAKE_PIPELINES as the
+GitLab API's answer.
+
+`just check`: run the merge-checks CI job on the working tree, in the job's
+image, through the fake podman or docker. `bin/dev ci`, the job itself, is
+tested only for its guard: it changes the system it runs on.
 """
 
 import json
 import os
 import shutil
 import subprocess
+import sys
 import unittest
 
 from support import ROOT, SandboxTestCase, git, in_container, write
@@ -22,7 +28,15 @@ printf '%s\n' "${FAKE_PIPELINES:-[]}"
 """
 
 
-class ReleaseTestCase(SandboxTestCase):
+class DevTaskTestCase(SandboxTestCase):
+    """`just` in a workspace self.ws, set up by the subclass."""
+
+    def just(self, *args):
+        return subprocess.run(["just", *args], cwd=str(self.ws), env=self.env, input="",
+                              capture_output=True, text=True, timeout=60)
+
+
+class ReleaseTestCase(DevTaskTestCase):
 
     def setUp(self):
         super().setUp()
@@ -52,10 +66,6 @@ class ReleaseTestCase(SandboxTestCase):
 
     def passed(self, sha, status="success"):
         self.env["FAKE_PIPELINES"] = json.dumps([{"id": 2, "sha": sha, "ref": "main", "status": status}])
-
-    def just(self, *args):
-        return subprocess.run(["just", *args], cwd=str(self.ws), env=self.env, input="",
-                              capture_output=True, text=True, timeout=60)
 
     def origin_tags(self):
         return git("tag", "-l", cwd=self.origin).stdout.split()
@@ -123,6 +133,92 @@ class ReleaseTest(ReleaseTestCase):
                 self.assertNotEqual(r.returncode, 0)
                 self.assertIn("isn't above the last release v1.2.0", r.stderr)
         self.assertEqual(self.origin_tags(), ["v1.2.0"])
+
+
+IMAGE = "registry.example.com/ci:1@sha256:0123"
+CI_FILE = """merge-checks:
+  stage: test
+  image: {}
+  script:
+    - python3 bin/dev ci
+""".format(IMAGE)
+
+
+class CheckTest(DevTaskTestCase):
+
+    def setUp(self):
+        super().setUp()
+        self.ws = self.tmp / "ws"
+        self.ws.mkdir()
+        shutil.copy2(str(ROOT / "justfile"), str(self.ws / "justfile"))
+        shutil.copytree(str(ROOT / "bin"), str(self.ws / "bin"))
+        write(self.ws / ".gitlab-ci.yml", CI_FILE)
+
+    def job(self):
+        """The logged engine call that runs the job."""
+        return [["run", "--rm", "--security-opt", "label=disable",
+                 "--volume", "{}:/src:ro".format(self.ws), "--workdir", "/src",
+                 IMAGE, "python3", "bin/dev", "ci"]]
+
+    def test_runs_the_job_on_the_working_tree_in_its_image(self):
+        r = self.just("check")
+        self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+        self.assertEqual(self.calls("podman"), self.job())
+
+    def test_fails_when_the_job_fails(self):
+        self.env["FAKE_RUN_RC"] = "3"
+        self.assertNotEqual(self.just("check").returncode, 0)
+        self.assertEqual(self.calls("podman"), self.job())
+
+    def test_uses_SANDBOX_ENGINE(self):
+        self.env["SANDBOX_ENGINE"] = "docker"
+        self.assertEqual(self.just("check").returncode, 0)
+        self.assertEqual(self.calls("docker"), self.job())
+        self.assertEqual(self.calls("podman"), [])
+
+    def test_uses_docker_without_podman(self):
+        self.env["PATH"] = self.path_without("podman")
+        self.assertEqual(self.just("check").returncode, 0)
+        self.assertEqual(self.calls("docker"), self.job())
+
+    def test_refuses_without_an_engine(self):
+        self.env["PATH"] = self.path_without("podman", "docker")
+        self.assertFails(self.just("check"), ["neither podman nor docker is installed"])
+
+    def test_refuses_an_unsupported_or_missing_SANDBOX_ENGINE(self):
+        self.env["SANDBOX_ENGINE"] = "lxc"
+        self.assertFails(self.just("check"), ["unsupported engine 'lxc'"])
+        self.env["SANDBOX_ENGINE"] = "docker"
+        self.env["PATH"] = self.path_without("docker")
+        self.assertFails(self.just("check"), ["docker isn't installed"])
+        self.assertEqual(self.calls("podman"), [])
+
+    def test_refuses_a_ci_file_without_exactly_one_image(self):
+        for text in ["merge-checks:\n  script: []\n", CI_FILE + "other:\n  image: x\n"]:
+            with self.subTest(text=text):
+                write(self.ws / ".gitlab-ci.yml", text)
+                self.assertFails(self.just("check"), ["exactly one image"])
+        self.assertEqual(self.calls("podman"), [])
+
+
+@unittest.skipIf(os.geteuid() == 0, "the job runs as root")
+class CiGuardTest(unittest.TestCase):
+
+    def test_refuses_unless_root_in_a_container(self):
+        r = subprocess.run([sys.executable, str(ROOT / "bin" / "dev"), "ci"],
+                           capture_output=True, text=True, timeout=30)
+        self.assertNotEqual(r.returncode, 0)
+        self.assertIn("as root in the merge-checks job's image", r.stderr)
+
+
+class UsageTest(unittest.TestCase):
+
+    def test_without_a_task_lists_the_tasks(self):
+        r = subprocess.run([sys.executable, str(ROOT / "bin" / "dev")],
+                           capture_output=True, text=True, timeout=30)
+        self.assertEqual(r.returncode, 2)
+        for task in ["release X.Y.Z", "check", "ci"]:
+            self.assertIn("bin/dev " + task + " ", r.stderr)
 
 
 @unittest.skipUnless(in_container(), "needs to run inside a container")

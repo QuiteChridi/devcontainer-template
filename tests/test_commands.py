@@ -3,10 +3,13 @@
 and the choice of container engine. `help` is in test_help.py."""
 
 import json
+import os
+import pty
 import shutil
+import subprocess
 import unittest
 
-from support import SandboxTestCase, git, in_container, write
+from support import ROOT, SandboxTestCase, git, in_container, sandbox_command, write
 
 CHECK = ["python3", ".devcontainer/check-sandbox.py"]
 CHECK_FAILED = "THE SANDBOX CHECK FAILED"
@@ -43,6 +46,27 @@ class CommandTestCase(SandboxTestCase):
 
     def devcontainer_calls(self):
         return self.calls("devcontainer")
+
+    def stderr_on_a_terminal(self, *args, env=None):
+        """Run the sandbox command with stderr on a pseudo-terminal; returns
+        what it wrote there."""
+        main, terminal = pty.openpty()
+        try:
+            subprocess.run(sandbox_command() + list(args), cwd=str(self.repo), env=dict(self.env, **(env or {})),
+                           stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=terminal, timeout=30)
+        finally:
+            os.close(terminal)
+        data = b""
+        while True:
+            try:
+                chunk = os.read(main, 4096)
+            except OSError:  # EIO: the terminal's other end is closed.
+                break
+            if not chunk:
+                break
+            data += chunk
+        os.close(main)
+        return data.decode().replace("\r\n", "\n")
 
     def exec_commands(self):
         """The commands run through `devcontainer exec`, flags stripped."""
@@ -638,9 +662,81 @@ class AgentConfigHostPathsTest(CommandTestCase):
         self.assertEqual(list((self.home / "dotfiles" / "gemini").iterdir()), [])
 
 
+class FeatureWarningTest(CommandTestCase):
+    """The warnings that local/ and the optional features it enables declare
+    in their sandbox-check.json, shown each time a command connects."""
+
+    def feature(self, folder, *depends_on, check=None):
+        """The local Feature <folder> in .devcontainer/, with the Features it
+        depends on and, unless None, its sandbox-check.json (an object or raw text)."""
+        metadata = {"id": folder.split("/")[-1], "version": "1.0.0", "dependsOn": {ref: {} for ref in depends_on}}
+        write(self.repo / ".devcontainer" / folder / "devcontainer-feature.json", json.dumps(metadata))
+        if check is not None:
+            write(self.repo / ".devcontainer" / folder / "sandbox-check.json",
+                  check if isinstance(check, str) else json.dumps(check))
+
+    def test_every_connecting_command_shows_an_enabled_features_warning_once(self):
+        self.feature("local", "./features/github")
+        self.feature("features/github", check={"credential_helpers": ["gh"], "warning": "Shares the gh login."})
+        for args in CONNECTING:
+            with self.subTest(args=args):
+                r = self.run_sandbox(*args)
+                self.assertEqual(r.returncode, 0, r.stderr)
+                self.assertEqual(r.stderr.count("[WARNING]"), 1, r.stderr)
+                self.assertIn("[WARNING] Shares the gh login.\n", r.stderr)
+
+    def test_the_shipped_github_feature_warns(self):
+        shutil.rmtree(str(self.repo / ".devcontainer"))
+        shutil.copytree(str(ROOT / "template"), str(self.repo / ".devcontainer"))
+        self.feature("local", "./features/github")
+        r = self.run_sandbox("claude")
+        self.assertEqual(r.returncode, 0, r.stderr)
+        self.assertRegex(r.stderr, r"(?m)^\[WARNING\]")
+
+    def test_locals_warning_is_shown_too_after_dockers(self):
+        self.feature("local", "./features/a", check={"warning": "Local mounts ~/notes writable."})
+        self.feature("features/a", check={"warning": "A shares a login."})
+        r = self.run_sandbox("--engine", "docker", "verify")
+        self.assertEqual(r.returncode, 0, r.stderr)
+        self.assertEqual([line for line in r.stderr.splitlines() if line.startswith("[WARNING]")], [
+            "[WARNING] " + DOCKER_WARNING[len("[WARNING] "):],
+            "[WARNING] Local mounts ~/notes writable.",
+            "[WARNING] A shares a login."])
+
+    def test_a_feature_that_isnt_enabled_doesnt_warn(self):
+        self.feature("local")
+        self.feature("features/github", check={"warning": "Shares the gh login."})
+        r = self.run_sandbox("verify")
+        self.assertEqual(r.returncode, 0, r.stderr)
+        self.assertNotIn("[WARNING]", r.stderr)
+
+    def test_a_sandbox_check_json_without_a_warning_doesnt_warn(self):
+        self.feature("local", check={"mounts": [{"target": "/x", "type": "volume"}]})
+        r = self.run_sandbox("verify")
+        self.assertEqual(r.returncode, 0, r.stderr)
+        self.assertNotIn("[WARNING]", r.stderr)
+
+    def test_a_malformed_warning_is_refused_naming_the_file(self):
+        for check, reason in [("{", "not valid JSON"), ("[]", "must be an object"),
+                              ({"warning": 1}, '"warning" must be one line of text'),
+                              ({"warning": "two\nlines"}, '"warning" must be one line of text')]:
+            with self.subTest(check=check):
+                self.feature("local", check=check)
+                r = self.run_sandbox("verify")
+                self.assertFails(r, output_contains=[".devcontainer/local/sandbox-check.json", reason])
+                self.assertNotIn("[WARNING]", r.stderr)
+
+
+DOCKER_WARNING = ("[WARNING] Docker engine: if the agent breaks out of the sandbox, it is root on the host "
+                  "(rootful Docker has no user namespace). Prefer rootless Podman.")
+# Every command that connects to the sandbox; rebuild and the shell wait for
+# Enter only after a failed check.
+CONNECTING = [(), ("rebuild",), ("verify",), ("claude",), ("agy",)]
+
+
 class EngineTest(CommandTestCase):
-    """The container engine: --engine, else SANDBOX_ENGINE, else podman if
-    installed, else docker."""
+    """The container engine: --engine, else SANDBOX_ENGINE, else podman.
+    Docker is opt-in (ADR 0006)."""
 
     def assertUsesEngine(self, r, engine):
         self.engine = engine
@@ -671,9 +767,20 @@ class EngineTest(CommandTestCase):
         self.run_sandbox("--engine", "docker", "rebuild", input="\n")
         self.assertNotIn("--buildkit", self.devcontainer_calls()[0])
 
-    def test_docker_is_the_fallback_without_podman(self):
+    def test_without_podman_docker_isnt_chosen_silently(self):
         r = self.run_sandbox("verify", env={"PATH": self.path_without("podman")})
-        self.assertUsesEngine(r, "docker")
+        self.assertFails(r, output_contains=["podman isn't installed", "--engine docker", "SANDBOX_ENGINE=docker"])
+        self.assertEqual(self.devcontainer_calls(), [])
+        self.assertEqual(self.calls("docker"), [])
+
+    def test_without_podman_docker_runs_when_chosen(self):
+        path = self.path_without("podman")
+        for args, env in [(["--engine", "docker"], {}), ([], {"SANDBOX_ENGINE": "docker"})]:
+            with self.subTest(args=args, env=env):
+                self.log.write_text("")
+                self.remove_containers()
+                env = dict(env, PATH=path)
+                self.assertUsesEngine(self.run_sandbox(*args, "verify", env=env), "docker")
 
     def test_SANDBOX_ENGINE_picks_the_engine(self):
         self.assertUsesEngine(self.run_sandbox("verify", env={"SANDBOX_ENGINE": "docker"}), "docker")
@@ -695,6 +802,30 @@ class EngineTest(CommandTestCase):
         self.assertEqual(r.returncode, 0, r.stderr)
         self.assertEqual(self.exec_commands(), [CHECK, AgyTest.FIND, AgyTest.AGY])
 
+    def test_every_connecting_command_warns_about_docker_once(self):
+        for args in CONNECTING:
+            with self.subTest(args=args):
+                r = self.run_sandbox("--engine", "docker", *args)
+                self.assertEqual(r.returncode, 0, r.stderr)
+                self.assertEqual(r.stderr.count("[WARNING]"), 1, r.stderr)
+                self.assertIn(DOCKER_WARNING + "\n", r.stderr)
+
+    def test_the_warning_is_yellow_on_a_terminal(self):
+        stderr = self.stderr_on_a_terminal("--engine", "docker", "verify")
+        self.assertIn("\033[33m" + DOCKER_WARNING + "\033[0m\n", stderr)
+
+    def test_NO_COLOR_keeps_the_warning_plain_on_a_terminal(self):
+        stderr = self.stderr_on_a_terminal("--engine", "docker", "verify", env={"NO_COLOR": "1"})
+        self.assertIn(DOCKER_WARNING + "\n", stderr)
+        self.assertNotIn("\033[", stderr)
+
+    def test_podman_gets_no_warning(self):
+        for args in CONNECTING:
+            with self.subTest(args=args):
+                r = self.run_sandbox(*args)
+                self.assertEqual(r.returncode, 0, r.stderr)
+                self.assertNotIn("[WARNING]", r.stderr)
+
     def test_an_unsupported_engine_is_refused(self):
         for args, env in [(["--engine", "bogus"], {}), (["--engine=bogus"], {}), ([], {"SANDBOX_ENGINE": "bogus"})]:
             with self.subTest(args=args, env=env):
@@ -713,7 +844,7 @@ class EngineTest(CommandTestCase):
 
     def test_no_engine_at_all_is_refused(self):
         r = self.run_sandbox("verify", env={"PATH": self.path_without("podman", "docker")})
-        self.assertFails(r, output_contains=["neither podman nor docker is installed"])
+        self.assertFails(r, output_contains=["podman isn't installed", "--engine docker", "SANDBOX_ENGINE=docker"])
         self.assertEqual(self.devcontainer_calls(), [])
 
 

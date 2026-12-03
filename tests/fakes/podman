@@ -49,5 +49,8 @@ case "${1:-}" in
             mv "$containers.new" "$containers"
         done
         ;;
+    run)
+        exit "${FAKE_RUN_RC:-0}"
+        ;;
     *) echo "fake $engine: unexpected $*" >&2; exit 125 ;;
 esac

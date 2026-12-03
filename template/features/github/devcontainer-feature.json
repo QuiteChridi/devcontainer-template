@@ -2,7 +2,7 @@
     "id": "github",
     "version": "1.0.0",
     "name": "GitHub CLI (gh)",
-    "description": "Installs gh and keeps its login in the gh-config volume, shared by all sandboxes. git may use gh as its credential helper.",
+    "description": "Installs gh and keeps its login in the gh-config volume, shared by all sandboxes. git may use gh as its credential helper. This weakens the sandbox: The agent can use the github login, with all its permission. Log in with a token limited to the repos the agent needs. The login is shared between all sandboxes",
     "mounts": [
         "source=gh-config,target=/home/vscode/.config/gh,type=volume"
     ],

@@ -33,11 +33,11 @@ LOCAL = "local"
 # (relative to .devcontainer/).
 Mount = collections.namedtuple("Mount", ["target", "type", "readonly", "declared_by"])
 
-# What one sandbox-check.json declares: its mounts (Mount), the names of the
-# CLIs whose git credential helper is allowed, and the targets of its mounts
-# that replace another feature's mount there ("overrides": true).
+# One sandbox-check.json: its mounts (Mount), the CLIs allowed as git
+# credential helpers, and the mount targets it overrides. Its "warning" is
+# for the sandbox command; the check only validates it.
 Declaration = collections.namedtuple("Declaration", ["mounts", "credential_helpers", "overrides"])
-SANDBOX_CHECK_KEYS = ("mounts", "credential_helpers")
+SANDBOX_CHECK_KEYS = ("mounts", "credential_helpers", "warning")
 COMMAND_NAME = re.compile(r"^[A-Za-z0-9._-]+$")
 
 # What local/ and a feature may declare, and their own check, run as a
@@ -165,6 +165,9 @@ def read_sandbox_check(path, declared_by):
     if not isinstance(helpers, list) or not all(
             isinstance(name, str) and COMMAND_NAME.match(name) for name in helpers):
         problems.append('"credential_helpers" must be a list of command names')
+    warning = data.get("warning", "x")
+    if not isinstance(warning, str) or not warning.strip() or "\n" in warning:
+        problems.append('"warning" must be one line of text')
     mounts = data.get("mounts", [])
     if not isinstance(mounts, list):
         problems.append('"mounts" must be a list')

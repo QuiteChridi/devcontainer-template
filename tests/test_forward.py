@@ -276,9 +276,10 @@ class ForwardTest(SandboxTestCase):
         path = self.path_without("devcontainer", "socat")
         self.refuse([4387], ["socat isn't installed", "dnf install socat"], env={"PATH": path})
 
-    def test_a_host_without_podman_or_docker_is_refused(self):
-        path = self.path_without("devcontainer", "podman", "docker")
-        self.refuse([4387], ["neither podman nor docker is installed"], env={"PATH": path})
+    def test_a_host_without_podman_is_refused_naming_the_docker_opt_in(self):
+        path = self.path_without("devcontainer", "podman")
+        self.refuse([4387], ["podman isn't installed", "--engine docker", "SANDBOX_ENGINE=docker"],
+                    env={"PATH": path})
         self.assertEqual(self.calls("podman") + self.calls("docker"), [])
 
     def test_a_docker_forward_goes_through_docker_exec(self):
@@ -290,6 +291,23 @@ class ForwardTest(SandboxTestCase):
         self.assertEqual(self.calls("podman"), [])
         self.assertIn(["exec", "-i", "c0ffee", "socat", "-", "TCP:127.0.0.1:{}".format(server)],
                       self.calls("docker"))
+
+    def test_a_docker_forward_warns_about_docker_once_before_forwarding(self):
+        server = self.serve(b"hi\n")
+        host = free_port()
+        self.start_forward("--engine", "docker", server, host)
+        self.assertTrue(wait_listening(host), self.output())
+        warning, forwarding = self.output().splitlines()[:2]
+        self.assertRegex(warning, r"^\[WARNING\] Docker engine: ")
+        self.assertTrue(forwarding.startswith("Forwarding "), forwarding)
+        self.assertEqual(self.output().count("[WARNING]"), 1)
+
+    def test_a_podman_forward_gets_no_warning(self):
+        server = self.serve(b"hi\n")
+        host = free_port()
+        self.start_forward(server, host)
+        self.assertTrue(wait_listening(host), self.output())
+        self.assertNotIn("[WARNING]", self.output())
 
     def test_a_docker_forward_to_a_rebuilt_sandbox_reports_it_on_the_next_connection(self):
         server = self.serve(b"hello\n")

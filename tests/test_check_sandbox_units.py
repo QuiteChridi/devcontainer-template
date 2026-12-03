@@ -336,11 +336,19 @@ class DeclaredMountsTest(unittest.TestCase):
                  'mount 1: "overrides" must be true or false'),
                 ({"credential_helpers": "gh"}, '"credential_helpers" must be a list of command names'),
                 ({"credential_helpers": ["gh", "!evil"]}, '"credential_helpers" must be a list of command names'),
-                ({"credential_helpers": [1]}, '"credential_helpers" must be a list of command names')]:
+                ({"credential_helpers": [1]}, '"credential_helpers" must be a list of command names'),
+                ({"warning": 1}, '"warning" must be one line of text'),
+                ({"warning": ""}, '"warning" must be one line of text'),
+                ({"warning": "two\nlines"}, '"warning" must be one line of text')]:
             with self.subTest(check=check):
                 self.feature("local", check=check)
                 path = self.dc / "local" / "sandbox-check.json"
                 self.assertEqual(self.error(), "ValueError: {}: {}".format(path, reason))
+
+    def test_a_warning_is_allowed(self):
+        # The sandbox command prints it; the check only accepts it.
+        self.feature("local", check={"warning": "Shares a login.", "mounts": [{"target": "/x", "type": "volume"}]})
+        self.assertEqual([m["target"] for m in self.declared()], ["/x"])
 
     def test_every_problem_of_a_sandbox_check_json_is_reported(self):
         self.feature("local", check={"extra": 1, "mounts": [
@@ -579,6 +587,25 @@ class TemplateConfigTest(unittest.TestCase):
                 check = folder / "sandbox-check.json"
                 declared = call("read_sandbox_check", str(check), "x")["mounts"] if check.exists() else []
                 self.assertEqual([dict(mount, declared_by="x") for mount in found], declared)
+
+    def test_every_feature_that_shares_a_credential_or_writable_host_folder_warns(self):
+        # A dangerous setting: the agent can use a credential helper's login,
+        # or write to a host folder, without breaking out. Volumes and
+        # read-only binds are exempt.
+        dangerous = []
+        for folder in self.FEATURES:
+            path = folder / "sandbox-check.json"
+            if not path.exists():
+                continue
+            data = json.loads(path.read_text())
+            if data.get("credential_helpers") or any(
+                    mount["type"] == "bind" and not mount.get("readonly", False) for mount in data.get("mounts", [])):
+                dangerous.append(folder.name)
+                with self.subTest(folder=folder.name):
+                    self.assertIsInstance(data.get("warning"), str)
+                    call("read_sandbox_check", str(path), "x")
+        # Found by what they declare, so a future one is covered too.
+        self.assertIn("github", dangerous)
 
     def test_the_agent_config_installs_after_the_volumes_it_replaces(self):
         # The devcontainers CLI keeps the last mount per target.

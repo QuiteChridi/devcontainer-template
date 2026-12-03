@@ -32,6 +32,11 @@ they run the sandbox command as a subprocess with fake `podman`, `docker` and
 `just` in a temporary clone with a fake `glab` (`SANDBOX_TEST=1` lets both run
 inside a container).
 
+To run the `merge-checks` CI job on your working tree, in the job's image, run
+on the host (needs podman or docker):
+
+    just check
+
 The tests of the sandbox check (`tests/test_check_sandbox.py`) run only inside
 this repo's sandbox and are skipped elsewhere. They run the installed
 `.devcontainer/check-sandbox.py` against the running sandbox, so a change to

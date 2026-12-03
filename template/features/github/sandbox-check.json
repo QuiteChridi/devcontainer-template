@@ -1,1 +1,2 @@
-{"mounts": [{"target": "/home/vscode/.config/gh", "type": "volume"}], "credential_helpers": ["gh"]}
+{"mounts": [{"target": "/home/vscode/.config/gh", "type": "volume"}], "credential_helpers": ["gh"],
+ "warning": "Github feature enabled: The agent can use the github login shared by all sandboxes. Log in with a fine-grained token limited to the functionality you need, or leave the feature off."}

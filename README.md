@@ -11,7 +11,7 @@ The repo has two parts: the template config in `template/`, which `sandbox updat
 
 **Container engines:**
 - rootless Podman (default and recommended)
-- Docker (usually rootful, so not recommended)
+- Docker (usually rootful, so not recommended; opt-in with `--engine docker` or `SANDBOX_ENGINE=docker`)
 
 **Supported usage:** only through the sandbox command, which runs the sandbox check every time. Other tools that read `.devcontainer/` (such as VS Code) may forward your SSH agent or git config into the container; the security guarantees only apply to the sandbox command.
 

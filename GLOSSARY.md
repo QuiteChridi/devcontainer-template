@@ -40,6 +40,10 @@ _Avoid_: base config, master
 A template-owned devcontainer Feature that stays off until a repo turns it on in its per-repo overrides.
 _Avoid_: plugin, add-on, extension
 
+**Dangerous setting**:
+A choice that weakens the sandbox's isolation, such as the Docker engine or an optional feature that shares credentials with the sandbox.
+_Avoid_: unsafe option, risky feature
+
 **Per-repo overrides**:
 The repo-owned part of the installed config, which the template never changes: optional features, packages, env vars, mounts and hooks.
 _Avoid_: local config, customizations, overlay

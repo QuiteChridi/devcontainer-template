@@ -1,8 +1,6 @@
 #!/usr/bin/env python3
-"""Development tasks for this template repo. Run on the HOST, through `just`.
-
-    bin/dev release X.Y.Z  tag this commit on main, once its pipeline passed, as the
-                           release vX.Y.Z, and push the tag
+"""Development tasks for this template repo. Run on the HOST, through `just`;
+`bin/dev` without arguments lists them.
 
 This file is writable from the sandbox; read changes to it before running it.
 Current Python, standard library only (docs/adr/0002-scripts-are-stdlib-python.md).
@@ -11,6 +9,8 @@ Current Python, standard library only (docs/adr/0002-scripts-are-stdlib-python.m
 import json
 import os
 import re
+import shlex
+import shutil
 import subprocess
 import sys
 from pathlib import Path
@@ -19,6 +19,9 @@ from pathlib import Path
 WORKSPACE = Path(os.path.abspath(__file__)).parent.parent
 REMOTE = "origin"
 VERSION_RE = re.compile(r"(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)")
+CI_FILE = WORKSPACE / ".gitlab-ci.yml"
+ENGINES = ("podman", "docker")
+SANDBOX_PYTHON_VERSION = "3.9.25"
 
 
 def die(message):
@@ -29,9 +32,12 @@ def die(message):
 def require_host():
     # SANDBOX_TEST=1 exists only for tests/, so they can run inside the sandbox.
     # The guard prevents mistakes; it isn't a security boundary.
-    if os.environ.get("SANDBOX_TEST") != "1" and (
-            os.path.isfile("/run/.containerenv") or os.path.isfile("/.dockerenv")):
+    if os.environ.get("SANDBOX_TEST") != "1" and in_container():
         die("Run this on the host, not inside the container.")
+
+
+def in_container():
+    return os.path.isfile("/run/.containerenv") or os.path.isfile("/.dockerenv")
 
 
 def git(*args, check=True):
@@ -82,14 +88,105 @@ def release(version):
         git("tag", "--delete", tag)
         die("Couldn't push {}; the local tag is deleted again.".format(tag))
     print("Released {} ({}).".format(tag, head))
+    return 0
+
+
+def ci_image():
+    """The image of the merge-checks job, the only image in the CI file."""
+    images = re.findall(r"^\s*image:\s*(\S+)\s*$", CI_FILE.read_text(), re.MULTILINE)
+    if len(images) != 1:
+        die("{} must name exactly one image, the merge-checks job's.".format(CI_FILE.name))
+    return images[0]
+
+
+def resolve_engine():
+    """SANDBOX_ENGINE if set, else podman if installed, else docker: as the
+    sandbox command picks it (`resolve_engine` in bin/sandbox)."""
+    requested = os.environ.get("SANDBOX_ENGINE")
+    if requested:
+        if requested not in ENGINES:
+            die("unsupported engine '{}'; use 'podman' or 'docker'.".format(requested))
+        if shutil.which(requested) is None:
+            die("{} isn't installed.".format(requested))
+        return requested
+    for engine in ENGINES:
+        if shutil.which(engine) is not None:
+            return engine
+    die("neither podman nor docker is installed.")
+
+
+def check():
+    """Run the merge-checks CI job on the working tree, uncommitted changes
+    included, in the job's image. Returns the job's exit code."""
+    require_host()
+    engine = resolve_engine()
+    image = ci_image()
+    # Read-only, so the job can't change the working tree. SELinux labeling off
+    # rather than :Z, which would relabel the repo on the host.
+    return subprocess.run([engine, "run", "--rm", "--security-opt", "label=disable",
+                           "--volume", "{}:/src:ro".format(WORKSPACE), "--workdir", "/src",
+                           image, "python3", "bin/dev", "ci"]).returncode
+
+
+def run(*cmd, env=None):
+    r = subprocess.run(cmd, env=None if env is None else dict(os.environ, **env))
+    if r.returncode != 0:
+        sys.exit(r.returncode)
+
+
+def ci():
+    """The merge-checks CI job (.gitlab-ci.yml): the merge checks on the
+    template config, then the tests. It installs packages and adds a user, so
+    it runs only as root in a container: the job's image. Returns 0, or exits
+    with the failing step's exit code."""
+    if os.geteuid() != 0 or not in_container():
+        die("Run this only as root in the merge-checks job's image: in CI, or through `just check`.")
+    run("apt-get", "update")
+    run("apt-get", "install", "-y", "--no-install-recommends", "git", "just", "socat",
+        env={"DEBIAN_FRONTEND": "noninteractive"})
+    # As root, chmod 000 doesn't stop reads, so the "unreadable is refused" tests would be skipped.
+    run("useradd", "--create-home", "ci")
+    # The checkout belongs to another user; without this, git refuses it to ci.
+    run("git", "config", "--system", "--add", "safe.directory", str(WORKSPACE))
+    # The sandbox command must run on the oldest Python it supports (ADR 0002);
+    # the tests start it with SANDBOX_PYTHON. Everything else runs on the image's
+    # Python, which must not be newer than the sandbox image's.
+    version = shlex.quote(SANDBOX_PYTHON_VERSION)
+    run("su", "ci", "-c", " && ".join([
+        "cd " + shlex.quote(str(WORKSPACE)),
+        "uv python install " + version,
+        'export SANDBOX_PYTHON="$(uv python find --managed-python {})"'.format(version),
+        '"$SANDBOX_PYTHON" --version',
+        "python3 --version",
+        '"$SANDBOX_PYTHON" bin/sandbox check-config template',
+        "python3 -m unittest discover -s tests -v",
+    ]))
+    return 0
+
+
+# name: (function, its arguments, what it does)
+TASKS = {
+    "release": (release, ["X.Y.Z"], "tag this commit on main, once its pipeline passed, "
+                                    "as the release vX.Y.Z, and push the tag"),
+    "check": (check, [], "run the merge-checks CI job on the working tree, in the job's image "
+                         "(podman, else docker; SANDBOX_ENGINE picks one)"),
+    "ci": (ci, [], "the merge-checks CI job itself; only as root in its image"),
+}
+
+
+def usage():
+    lines = ["usage:"]
+    for name, (_, params, what) in TASKS.items():
+        lines.append("  bin/dev {:<16}{}".format(" ".join([name] + params), what))
+    return "\n".join(lines)
 
 
 def main(argv):
-    if len(argv) == 2 and argv[0] == "release":
-        release(argv[1])
-        return 0
-    print("usage: bin/dev release X.Y.Z", file=sys.stderr)
-    return 2
+    task = TASKS.get(argv[0]) if argv else None
+    if task is None or len(argv) - 1 != len(task[1]):
+        print(usage(), file=sys.stderr)
+        return 2
+    return task[0](*argv[1:])
 
 
 if __name__ == "__main__":
