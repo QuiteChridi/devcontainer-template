@@ -4,7 +4,7 @@ Issues and specs for this repo live as GitLab issues. Use the [`glab`](https://g
 
 ## Conventions
 
-- **Create an issue**: `glab issue create --title "..." --description-file <file>` (`--description-file -` reads stdin; `--no-editor` keeps it non-interactive). `--label` and `--milestone` set both at creation.
+- **Create an issue**: `glab issue create --title "..." --description-file <file> --label state::needs-triage` (`--description-file -` reads stdin; `--no-editor` keeps it non-interactive). The label rides in this call, never in a follow-up write: an issue an agent opens on its own initiative is untriaged by definition, and a skill that publishes it already triaged passes its own label instead — `state::ready-for-agent` from `/to-spec` and `/to-tickets`, `wayfinder::map` on a map, `wayfinder::<type>` with no state on a decision ticket. `--milestone` also sets at creation.
 - **Read an issue**: `glab issue view <n> --comments`; `-F json` gives a machine-readable body.
 - **List issues**: `glab issue list -O json` — the long form `--output json` is unambiguous (`glab mr list` spells the same flag `-F json`, `glab label list` only accepts `--output`).
 - **Comment on an issue**: `glab issue note <n> --message "..."` — GitLab calls comments "notes".
@@ -73,7 +73,7 @@ glab label create --name "state::needs-triage" --description "Maintainer needs t
 - **Agents read issue state before starting**, including every issue named on the `Blocked by` line. An issue whose blocker is still open is not takeable, whatever the labels or the assignee say.
 - **Assignment is ownership** — the permission to work and the claim on the item. There is no lease on issues.
 - **A human-supervised session may label an issue `state::ready-for-agent` directly**, because the human approved it in the session: that is what `/to-spec` and `/to-tickets` do with the breakdown they just walked through.
-- **An issue an autonomous agent opens on its own initiative gets no assignee and `state::needs-triage`**, because no human has seen it yet. The agent never sets any other state — in particular it never decides that something needs a discussion. It then stops: no branch, no MR.
+- **An issue an autonomous agent opens on its own initiative gets no assignee and `state::needs-triage` in the create call itself**, because no human has seen it yet. The agent never sets any other state — in particular it never decides that something needs a discussion. It then stops: no branch, no MR.
 - **`state::needs-discussion` is the parallel parking state to `state::needs-triage`**, and only a
   human sets it: the item needs a decision the maintainer cannot make alone, so nothing proceeds — no
   spec, no tickets, no branch, no MR. It is for repos where more than one human works. The way out is
