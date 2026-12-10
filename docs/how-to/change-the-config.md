@@ -20,9 +20,11 @@ A Feature can't change the image, the user or `runArgs`, so this part of the iso
 
 ### Enable an optional feature
 
-A fresh `local/` enables none of the optional features in `.devcontainer/features/`; the `description` in each one's `devcontainer-feature.json` says what it adds. Enable the ones you need in `local/devcontainer-feature.json`, then run `sandbox rebuild`:
+A fresh `local/` enables none of the optional features in `.devcontainer/features/`; the `description` in each one's `devcontainer-feature.json` says what it adds and what risks it might induce. `sandbox feature-list` shows which features are available and whether they are turned on. You can use `sandbox feature-enable <feature>` and `sandbox feature-disable <feature>` to enable/disable them.
+
+You can also edit "dependsOn" in `local/devcontainer-feature.json` yourself like this:
 
     "dependsOn": {
-        "./features/claude": {},
-        "./features/github": {}
+        "./features/<feature>": {},
+        "./features/<otherFeature>": {}
     }

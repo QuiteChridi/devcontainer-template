@@ -461,9 +461,8 @@ class ClaudeTest(CommandTestCase):
     """`sandbox claude`. Claude Code is the optional feature features/claude."""
 
     FIND = ["sh", "-c", "command -v claude"]
-    MISSING = ("sandbox: claude isn't installed in the sandbox. Enable the claude feature: add "
-               '"./features/claude": {} to "dependsOn" in .devcontainer/local/devcontainer-feature.json, '
-               "then run 'sandbox rebuild'.")
+    MISSING = ("sandbox: claude isn't installed in the sandbox. Enable the claude feature "
+               "with 'sandbox feature-enable claude', then run 'sandbox rebuild'.")
 
     def test_refuses_with_a_hint_when_claude_isnt_in_the_sandbox(self):
         r = self.run_sandbox("claude", env={"FAKE_MISSING": "claude"})
@@ -521,9 +520,8 @@ class AgyTest(CommandTestCase):
 
     AGY = ["agy", "--dangerously-skip-permissions"]
     FIND = ["sh", "-c", "command -v agy"]
-    MISSING = ("sandbox: agy isn't installed in the sandbox. Enable the agy feature: add "
-               '"./features/agy": {} to "dependsOn" in .devcontainer/local/devcontainer-feature.json, '
-               "then run 'sandbox rebuild'.")
+    MISSING = ("sandbox: agy isn't installed in the sandbox. Enable the agy feature "
+               "with 'sandbox feature-enable agy', then run 'sandbox rebuild'.")
 
     def test_refuses_with_a_hint_when_agy_isnt_in_the_sandbox(self):
         r = self.run_sandbox("agy", env={"FAKE_MISSING": "agy"})

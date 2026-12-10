@@ -10,7 +10,9 @@ from support import ROOT, SandboxTestCase
 COMMANDS = ["sandbox", "sandbox up", "sandbox exec <cmd...>", "sandbox down", "sandbox rebuild",
             "sandbox verify", "sandbox claude [<args>]", "sandbox agy [<args>]",
             "sandbox update [--version vX.Y.Z | --from <checkout>]",
-            "sandbox forward <port> [<host-port>]", "sandbox check-config <dir>",
+            "sandbox forward <port> [<host-port>]",
+            "sandbox feature-list", "sandbox feature-enable <name...> [--yes]",
+            "sandbox feature-disable <name...>", "sandbox check-config <dir>",
             "sandbox --version", "sandbox help [--full]"]
 
 
