@@ -4,15 +4,6 @@ This folder holds this repo's sandbox changes (per-repo overrides): a local devc
 
 `devcontainer-feature.json` is strict JSON: no comments, no trailing commas.
 
-## Enable an optional feature
-
-List it in `dependsOn`, with a path relative to `.devcontainer/`:
-
-```json
-"dependsOn": {
-    "./features/uv-python": {}
-}
-```
 
 ## Packages
 

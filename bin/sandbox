@@ -32,6 +32,13 @@ COMMAND_PATH = os.path.join("bin", "sandbox")
 LOCAL = "local"
 # What local/ and an optional feature declare about themselves.
 SANDBOX_CHECK = "sandbox-check.json"
+FEATURE_METADATA = "devcontainer-feature.json"
+# The optional features of the installed config, which local/ can enable.
+FEATURES = "features"
+# `sandbox feature-enable`'s flag that skips the warning prompt, and the
+# marker `sandbox feature-list` puts on a feature that declares one.
+FEATURE_YES = "--yes"
+MARKER_WARNING = "\u26a0"
 AGENT_CONFIG_FEATURE = "mount-host-agent-config"
 AGENT_CONFIG_FOLDERS = [".claude", ".gemini"]
 # The top-level "name" line of devcontainer.json: the first line that sets a "name".
@@ -94,13 +101,13 @@ COMMANDS = (
      "claude <args> in it; refuses if the check fails", [
         "Runs the sandbox check every time, not only when it creates the container.",
         "Claude Code is the optional feature `features/claude`. Refuses with a hint if claude "
-        "isn't installed in the sandbox: enable the feature in `local/`, then run `sandbox rebuild`.",
+        "isn't installed in the sandbox: run `sandbox feature-enable claude`, then `sandbox rebuild`.",
     ], None),
     ("sandbox agy [<args>]", "the same for agy, run with --dangerously-skip-permissions", [
         "Runs `agy --dangerously-skip-permissions <args>`, so Antigravity is unrestricted inside "
         "the sandbox.",
         "Antigravity is the optional feature `features/agy`. Refuses with a hint if agy isn't "
-        "installed in the sandbox: enable the feature in `local/`, then run `sandbox rebuild`.",
+        "installed in the sandbox: run `sandbox feature-enable agy`, then `sandbox rebuild`.",
     ], None),
     ("sandbox update [--version vX.Y.Z | --from <checkout>]", "install a release of the sandbox "
      "command and template config in this repo: core and features/ overwritten, local/ created once", [
@@ -128,6 +135,28 @@ COMMANDS = (
         "sandbox isn't running or the host port is in use. Prints the `[WARNING]` lines of the "
         "dangerous settings in effect, like `sandbox`.",
     ], "forward-a-port.md"),
+    ("sandbox feature-list", "list the optional features with their state and description", [
+        "One line per optional feature in the installed config's `features/`: `on`, `on (via "
+        "<feature>)` when another enabled feature requires it, or `off`; then `⚠` when it declares "
+        "a `warning` in its `sandbox-check.json`, then its description.",
+    ], "change-the-config.md"),
+    ("sandbox feature-enable <name...> [--yes]", "enable optional features in local/, in one write", [
+        "Takes only names from `sandbox feature-list`. Refuses, changing nothing, if any name is "
+        "unknown. Names that are already enabled — in local/ or through one of its local "
+        "Features — are reported and skipped. When a feature it newly "
+        "enables declares a `warning`, it shows all of them and asks `[y/N]` (default No); `--yes` "
+        "skips the question, and without a terminal to ask on it refuses unless `--yes` is given.",
+        "Writes `.devcontainer/local/devcontainer-feature.json` once; every other key, and the "
+        "order of the keys, stay as they were. Run `sandbox rebuild` to apply the change.",
+    ], "change-the-config.md"),
+    ("sandbox feature-disable <name...>", "disable optional features in local/, in one write", [
+        "The same names and the same all-or-nothing refusal as `feature-enable`, and it asks "
+        "nothing. If a removed feature stays enabled because an enabled feature still requires "
+        "it, it names that one and either the command that turns it off too or, when a local "
+        "Feature is what requires it, the file to edit.",
+        "Writes `.devcontainer/local/devcontainer-feature.json` once. Run `sandbox rebuild` to "
+        "apply the change.",
+    ], "change-the-config.md"),
     ("sandbox check-config <dir>", "run the merge checks on a template config", [
         "Exits non-zero if they fail. Works anywhere: needs no container or repo.",
     ], None),
@@ -349,10 +378,11 @@ def resolve_engine(requested):
     return "podman"
 
 
-def enabled_local_features(config):
+def local_features(config):
     """The folders of local/ and of every local Feature reachable from it
-    through dependsOn, in that order; a local dependsOn path is relative to
-    the template config <config> (like the devcontainers CLI), registry
+    through dependsOn, in that order, each as (folder, the folder that
+    requires it, None for local/ itself); a local dependsOn path is relative
+    to the template config <config> (like the devcontainers CLI), registry
     Features are skipped. Raises ValueError, naming the file, on missing or
     malformed metadata (strict JSON), a "dependsOn" that isn't an object or a
     local Feature outside <config>. enabled_features in
@@ -363,11 +393,12 @@ def enabled_local_features(config):
     def shown(path):
         return os.path.relpath(path, os.path.dirname(root))
 
-    found, todo = [], [os.path.join(root, LOCAL)]
+    found, requirer_of, todo = [], {}, [(os.path.join(root, LOCAL), None)]
     while todo:
-        folder = todo.pop(0)
-        if folder in found:
+        folder, requirer = todo.pop(0)
+        if folder in requirer_of:
             continue
+        requirer_of[folder] = requirer
         found.append(folder)
         path = os.path.join(folder, "devcontainer-feature.json")
         try:
@@ -391,8 +422,14 @@ def enabled_local_features(config):
             dep = os.path.normpath(os.path.join(root, ref))
             if not dep.startswith(root + os.sep):
                 raise ValueError(f'{shown(path)}: dependsOn "{ref}" is outside {shown(root)}/')
-            todo.append(dep)
-    return found
+            todo.append((dep, folder))
+    return [(folder, requirer_of[folder]) for folder in found]
+
+
+def enabled_local_features(config):
+    """The folders of local/ and of every local Feature it enables, in the
+    order local_features finds them (see there for the rules and errors)."""
+    return [folder for folder, _requirer in local_features(config)]
 
 
 def enabled_feature_names(config):
@@ -405,39 +442,131 @@ def enabled_feature_names(config):
             if os.path.dirname(folder) == features}
 
 
-def declared_warnings(config):
-    """The warnings that local/ and the optional features it enables declare
-    in their sandbox-check.json ("warning"), in the order of
-    enabled_local_features (none without local/). Raises ValueError, naming
-    the file, on a sandbox-check.json that isn't a JSON object or a warning
+def declared_warning(folder, shown=None):
+    """The warning the Feature at <folder> declares in its sandbox-check.json
+    ("warning"), or None. Raises ValueError, naming the file as <shown> or by
+    its path, on a sandbox-check.json that isn't a JSON object or a warning
     that isn't one line of text. The sandbox check validates the rest of the
     file."""
+    path = os.path.join(folder, SANDBOX_CHECK)
+    shown = shown or path
+    try:
+        with open(path, "rb") as f:
+            text = f.read()
+    except FileNotFoundError:
+        return None
+    try:
+        data = json.loads(text)
+    except ValueError as e:
+        raise ValueError(f"{shown}: not valid JSON: {e}")
+    if not isinstance(data, dict):
+        raise ValueError(f"{shown}: must be an object")
+    if "warning" not in data:
+        return None
+    warning = data["warning"]
+    # The same rule as read_sandbox_check in check-sandbox.py.
+    if not isinstance(warning, str) or not warning.strip() or "\n" in warning:
+        raise ValueError(f'{shown}: "warning" must be one line of text')
+    return warning
+
+
+def declared_warnings(config):
+    """The warnings that local/ and the optional features it enables declare
+    in their sandbox-check.json, in the order of enabled_local_features (none
+    without local/). Raises ValueError like declared_warning, naming the
+    feature's file."""
     if not os.path.isdir(os.path.join(config, LOCAL)):
         return []
     root = os.path.abspath(config)
     warnings = []
     for folder in enabled_local_features(config):
-        path = os.path.join(folder, SANDBOX_CHECK)
-        display_path = os.path.relpath(path, os.path.dirname(root))
-        try:
-            with open(path, "rb") as f:
-                text = f.read()
-        except FileNotFoundError:
-            continue
-        try:
-            data = json.loads(text)
-        except ValueError as e:
-            raise ValueError(f"{display_path}: not valid JSON: {e}")
-        if not isinstance(data, dict):
-            raise ValueError(f"{display_path}: must be an object")
-        if "warning" not in data:
-            continue
-        warning = data["warning"]
-        # The same rule as read_sandbox_check in check-sandbox.py.
-        if not isinstance(warning, str) or not warning.strip() or "\n" in warning:
-            raise ValueError(f'{display_path}: "warning" must be one line of text')
-        warnings.append(warning)
+        shown = os.path.relpath(os.path.join(folder, SANDBOX_CHECK), os.path.dirname(root))
+        warning = declared_warning(folder, shown)
+        if warning is not None:
+            warnings.append(warning)
     return warnings
+
+
+def optional_feature_folders(config):
+    """The folders of the optional features in the installed config's
+    features/, sorted by name."""
+    features = os.path.join(os.path.abspath(config), FEATURES)
+    try:
+        names = sorted(os.listdir(features))
+    except OSError:
+        return []
+    return [os.path.join(features, name) for name in names
+            if os.path.isfile(os.path.join(features, name, FEATURE_METADATA))]
+
+
+def feature_description(folder):
+    """The description the Feature at <folder> gives itself, or ""."""
+    try:
+        with open(os.path.join(folder, FEATURE_METADATA), "rb") as f:
+            data = json.loads(f.read())
+    except (OSError, ValueError):
+        return ""
+    description = data.get("description") if isinstance(data, dict) else None
+    return description if isinstance(description, str) else ""
+
+
+def feature_states(config):
+    """Every optional feature of <config> as (name, state, the feature that
+    requires it or None, its warning or None, its description), sorted by
+    name. The state is "on" or "off"; when another feature is what enables
+    it, that feature's name is set, so "on (via <that>)"."""
+    root = os.path.abspath(config)
+    if os.path.isdir(os.path.join(root, LOCAL)):
+        requirers = dict(local_features(config))
+    else:
+        requirers = {}
+    states = []
+    for folder in optional_feature_folders(config):
+        shown = os.path.relpath(os.path.join(folder, SANDBOX_CHECK), os.path.dirname(root))
+        warning = declared_warning(folder, shown)
+        name = os.path.basename(folder)
+        description = feature_description(folder)
+        if folder not in requirers:
+            states.append((name, "off", None, warning, description))
+            continue
+        requirer = requirers[folder]
+        if requirer is None or requirer == os.path.join(root, LOCAL):
+            states.append((name, "on", None, warning, description))
+        else:
+            states.append((name, "on", os.path.basename(requirer), warning, description))
+    return states
+
+
+def local_metadata(config):
+    """The metadata of <config>/local/, as an ordered object; the caller has
+    had local_features validate it and everything it enables."""
+    path = os.path.join(os.path.abspath(config), LOCAL, FEATURE_METADATA)
+    with open(path, "rb") as f:
+        return json.loads(f.read())
+
+
+def write_local_metadata(config, metadata):
+    """Rewrite <config>/local/devcontainer-feature.json as strict JSON with a
+    4-space indent, keeping its mode."""
+    path = os.path.join(os.path.abspath(config), LOCAL, FEATURE_METADATA)
+    mode = os.stat(path).st_mode
+    with open(path, "w", encoding="utf-8") as f:
+        f.write(json.dumps(metadata, indent=4) + "\n")
+    os.chmod(path, mode)
+
+
+def direct_dependencies(config):
+    """The names of the optional features local/'s dependsOn lists directly."""
+    root = os.path.abspath(config)
+    depends_on = local_metadata(config).get("dependsOn", {})
+    names = set()
+    for ref in depends_on:
+        if not isinstance(ref, str) or not ref.startswith(("./", "../")):
+            continue
+        folder = os.path.normpath(os.path.join(root, ref))
+        if os.path.dirname(folder) == os.path.join(root, FEATURES):
+            names.add(os.path.basename(folder))
+    return names
 
 
 def ensure_host_agent_config_folders(home):
@@ -692,8 +821,8 @@ class Sandbox:
         name = command[0]
         self.start_for_agent(name)
         self.require_installed(name, (
-            f'Enable the {name} feature: add "./features/{name}": {{}} to "dependsOn" in '
-            f".devcontainer/{LOCAL}/devcontainer-feature.json, then run 'sandbox rebuild'."))
+            f"Enable the {name} feature with 'sandbox feature-enable {name}', "
+            "then run 'sandbox rebuild'."))
         self.open_shell(command)
 
     def start_for_agent(self, name):
@@ -711,6 +840,190 @@ class Sandbox:
         """Refuse with <hint> if <program> isn't installed in the running sandbox."""
         if call(["devcontainer", "exec"] + self.flags + ["sh", "-c", f"command -v {program}"], sink=[]) != 0:
             die(f"{program} isn't installed in the sandbox. {hint}")
+
+    def require_local(self):
+        if not os.path.isdir(os.path.join(self.config, LOCAL)):
+            die("this repo's template config has no .devcontainer/local/; "
+                "run 'sandbox update' to install the template config.")
+
+    def enabled_requirer(self, name):
+        """The folder that enables the optional feature <name>, or None when
+        it's off: .devcontainer/local/ itself, or the local Feature whose
+        dependsOn reaches it. Raises ValueError like local_features."""
+        folder = os.path.join(os.path.abspath(self.config), FEATURES, name)
+        return dict(local_features(self.config)).get(folder)
+
+    def is_local_feature(self, folder):
+        """Whether <folder> is one of this repo's own Features (under local/)
+        rather than an optional feature of the installed config."""
+        features = os.path.join(os.path.abspath(self.config), FEATURES)
+        return os.path.dirname(os.path.abspath(folder)) != features
+
+    def shown_feature_metadata(self, folder):
+        """<folder>/devcontainer-feature.json, named the way the errors name
+        files: relative to the repo root."""
+        root = os.path.abspath(self.config)
+        return os.path.relpath(os.path.join(folder, FEATURE_METADATA), os.path.dirname(root))
+
+    def feature_list(self):
+        """One line per optional feature: its state, a warning marker and
+        what it adds."""
+        self.require_local()
+        try:
+            states = feature_states(self.config)
+        except ValueError as e:
+            die(str(e))
+        for name, state, via, warning, description in states:
+            line = f"{name}: {state}" + (f" (via {via})" if via else "")
+            if warning:
+                line += " " + MARKER_WARNING
+            if description:
+                line += " - " + description
+            out(line)
+
+    def feature_names(self, args, command):
+        """The names a feature command was given, after checking them against
+        the optional features of this config: an unknown name or none at all
+        is refused, changing nothing."""
+        self.require_local()
+        known = [os.path.basename(folder) for folder in optional_feature_folders(self.config)]
+        names = [arg for arg in args if arg != FEATURE_YES] if command == "feature-enable" else args
+        names = list(dict.fromkeys(names))
+        if not names:
+            die(f"usage: sandbox {command} <name...>; "
+                f"'sandbox feature-list' shows the optional features")
+        unknown = [name for name in names if name not in known]
+        if unknown:
+            die("unknown optional feature{}: {}. Valid names: {}.".format(
+                "" if len(unknown) == 1 else "s", ", ".join(unknown), ", ".join(known)))
+        return names
+
+    def feature_enable(self, args):
+        """Enable optional features in local/, writing the file once."""
+        assume_yes = FEATURE_YES in args
+        names = self.feature_names(args, "feature-enable")
+        try:
+            enabled_local_features(self.config)
+        except ValueError as e:
+            die(str(e))
+        direct = direct_dependencies(self.config)
+        metadata = local_metadata(self.config)
+        depends_on = metadata.get("dependsOn", {})
+        new = []
+        for name in names:
+            if name in direct:
+                out(f"{name}: already enabled")
+                continue
+            try:
+                requirer = self.enabled_requirer(name)
+            except ValueError as e:
+                die(str(e))
+            if requirer is not None:
+                # A local Feature already requires it: writing the entry again
+                # would list it twice for no gain.
+                out(f"{name}: already enabled (via {os.path.basename(requirer)})")
+            else:
+                new.append(name)
+        if not new:
+            return
+        # Find what this would newly enable, in a copy, before touching the
+        # file, so a warning can still leave it byte-identical.
+        try:
+            with tempfile.TemporaryDirectory() as tmp:
+                candidate = os.path.join(tmp, os.path.basename(self.config))
+                copy_tree(self.config, candidate)
+                candidate_metadata = local_metadata(candidate)
+                candidate_depends_on = candidate_metadata.get("dependsOn", {})
+                for name in new:
+                    candidate_depends_on[f"./{FEATURES}/{name}"] = {}
+                candidate_metadata["dependsOn"] = candidate_depends_on
+                write_local_metadata(candidate, candidate_metadata)
+                before = enabled_feature_names(self.config)
+                after = enabled_feature_names(candidate)
+        except ValueError as e:
+            die(str(e))
+        warnings = []
+        for name in sorted(after - before):
+            folder = os.path.join(os.path.abspath(self.config), FEATURES, name)
+            shown = os.path.relpath(os.path.join(folder, SANDBOX_CHECK),
+                                    os.path.dirname(os.path.abspath(self.config)))
+            try:
+                warning = declared_warning(folder, shown)
+            except ValueError as e:
+                die(str(e))
+            if warning and warning not in warnings:
+                warnings.append(warning)
+        for warning in warnings:
+            warn(warning)
+        if warnings and not assume_yes:
+            if not os.isatty(0):
+                die("these features declare warnings, and there is no terminal to ask on; "
+                    f"pass {FEATURE_YES} to enable them anyway.")
+            if read_answer("Enable them anyway? [y/N] ").lower() not in ("y", "yes"):
+                out("Nothing changed.")
+                return
+        for name in new:
+            depends_on[f"./{FEATURES}/{name}"] = {}
+        metadata["dependsOn"] = depends_on
+        write_local_metadata(self.config, metadata)
+        for name in new:
+            out(f"{name}: enabled")
+        out("Run 'sandbox rebuild' to apply the change.")
+
+    def feature_disable(self, args):
+        """Disable optional features in local/, writing the file once."""
+        names = self.feature_names(args, "feature-disable")
+        try:
+            enabled_local_features(self.config)
+        except ValueError as e:
+            die(str(e))
+        direct = direct_dependencies(self.config)
+        metadata = local_metadata(self.config)
+        depends_on = metadata.get("dependsOn", {})
+        removed = [name for name in names if name in direct]
+        for name in names:
+            if name in direct:
+                continue
+            try:
+                requirer = self.enabled_requirer(name)
+            except ValueError as e:
+                die(str(e))
+            if requirer is None:
+                out(f"{name}: already disabled")
+            else:
+                # Only a local Feature lists it, so local/ has nothing to remove.
+                out(f"{name}: enabled (via {os.path.basename(requirer)}); "
+                    f"the dependency is in {self.shown_feature_metadata(requirer)}")
+        if not removed:
+            return
+        for ref in list(depends_on):
+            if isinstance(ref, str) and os.path.basename(os.path.normpath(ref)) in removed \
+                    and os.path.dirname(os.path.normpath(ref)) == FEATURES:
+                del depends_on[ref]
+        metadata["dependsOn"] = depends_on
+        write_local_metadata(self.config, metadata)
+        try:
+            states = {state[0]: state for state in feature_states(self.config)}
+        except ValueError as e:
+            die(str(e))
+        for name in removed:
+            out(f"{name}: disabled")
+            _name, state, via, _warning, _description = states[name]
+            if state == "on":
+                try:
+                    requirer = self.enabled_requirer(name)
+                except ValueError as e:
+                    die(str(e))
+                if requirer is not None and self.is_local_feature(requirer):
+                    # A local Feature is this repo's own: no command manages it,
+                    # so the hint names the file to edit instead.
+                    out(f"{name} stays enabled: required by {via}, a local Feature. "
+                        f"To turn it off: remove the dependency from "
+                        f"{self.shown_feature_metadata(requirer)}")
+                else:
+                    out(f"{name} stays enabled: required by {via}. "
+                        f"To turn it off: sandbox feature-disable {via} {name}")
+        out("Run 'sandbox rebuild' to apply the change.")
 
     def update(self, args):
         checkout = version = None
@@ -1157,6 +1470,17 @@ def main(args):
         sys.exit(0)
     if command == UPDATE_CONFIG:
         sandbox.update_config(args[1:])
+        sys.exit(0)
+    if command == "feature-list":
+        if args[1:]:
+            die("usage: sandbox feature-list")
+        sandbox.feature_list()
+        sys.exit(0)
+    if command == "feature-enable":
+        sandbox.feature_enable(args[1:])
+        sys.exit(0)
+    if command == "feature-disable":
+        sandbox.feature_disable(args[1:])
         sys.exit(0)
 
     if shutil.which("devcontainer") is None:
