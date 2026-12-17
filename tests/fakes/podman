@@ -39,7 +39,8 @@ case "${1:-}" in
             exit 125
         fi
         shift 3
-        exec "$@"
+        # Fakes for tools the container has but the host doesn't (socat), in sandbox/.
+        PATH="$(dirname "$(readlink -f "$0")")/sandbox:$PATH" exec "$@"
         ;;
     rm)
         [ "${2:-}" = -f ] && shift

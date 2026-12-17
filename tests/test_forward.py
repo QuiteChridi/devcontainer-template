@@ -1,7 +1,9 @@
 """`sandbox forward <port> [host-port]`: a sandbox port on the host's 127.0.0.1.
 
 The fake podman runs `podman exec` locally, so a server started here stands
-in for one in the sandbox. socat is real, on the host side and "in" the sandbox.
+in for one in the sandbox. socat "in" the sandbox is the fake one
+(tests/fakes/sandbox/socat), and not on the host's PATH: a forward doesn't
+need it there.
 """
 
 import os
@@ -77,6 +79,20 @@ def listen_addresses(port):
     return found
 
 
+def children(pid):
+    with open("/proc/{0}/task/{0}/children".format(pid)) as f:
+        return [int(p) for p in f.read().split()]
+
+
+def running(pid):
+    """Whether <pid> exists and isn't a zombie."""
+    try:
+        with open("/proc/{}/stat".format(pid)) as f:
+            return f.read().rsplit(")", 1)[1].split()[0] != "Z"
+    except OSError:
+        return False
+
+
 class _Reply(socketserver.BaseRequestHandler):
     def handle(self):
         self.request.sendall(self.server.reply)
@@ -91,6 +107,26 @@ class _Echo(socketserver.BaseRequestHandler):
             self.request.sendall(data)
 
 
+class _ReplyAfterEof(socketserver.BaseRequestHandler):
+    """Reads the whole request, then replies: needs the client's half-close."""
+    def handle(self):
+        request = b""
+        while True:
+            data = self.request.recv(4096)
+            if not data:
+                break
+            request += data
+        self.request.sendall(self.server.reply + request)
+
+
+class _Stream(socketserver.BaseRequestHandler):
+    """Sends "first", and "second" only once the test sets server.go."""
+    def handle(self):
+        self.request.sendall(b"first\n")
+        self.server.go.wait(5)
+        self.request.sendall(b"second\n")
+
+
 class _Server(socketserver.ThreadingTCPServer):
     allow_reuse_address = True
     daemon_threads = True
@@ -103,18 +139,21 @@ class ForwardTest(SandboxTestCase):
         self.repo = self.make_repo()
         self.ws = str(self.repo.resolve())
         self.add_container(self.ws)
-        # forward needs only podman and socat, not the devcontainers CLI.
-        self.env["PATH"] = self.path_without("devcontainer")
+        self.env["PATH"] = self.path_without("devcontainer", "socat")
         self.out = self.tmp / "forward.out"
 
-    def serve(self, reply=None):
-        """A server "in the sandbox" that sends <reply>, or echoes without one."""
-        server = _Server(("127.0.0.1", 0), _Echo if reply is None else _Reply)
+    def serve(self, reply=None, port=0):
+        """A server "in the sandbox", on <port> or any free one, that sends
+        <reply>, or echoes without one; returns its port."""
+        return self.start_server(_Echo if reply is None else _Reply, reply, port).server_address[1]
+
+    def start_server(self, handler, reply=None, port=0):
+        server = _Server(("127.0.0.1", port), handler)
         server.reply = reply
         threading.Thread(target=server.serve_forever, daemon=True).start()
         self.addCleanup(server.server_close)
         self.addCleanup(server.shutdown)
-        return server.server_address[1]
+        return server
 
     def start_forward(self, *args):
         env = dict(self.env)
@@ -227,6 +266,99 @@ class ForwardTest(SandboxTestCase):
         self.assertEqual(self.read_all(host), b"")
         self.assertTrue(self.wait_output("connection to port {} in the sandbox failed".format(port)), self.output())
 
+    def test_concurrent_connections_each_get_their_own_reply(self):
+        server = self.serve()
+        host = free_port()
+        self.start_forward(server, host)
+        self.assertTrue(wait_listening(host), self.output())
+        conns = [socket.create_connection(("127.0.0.1", host), timeout=5) for _ in range(5)]
+        try:
+            for i, c in enumerate(conns):
+                c.sendall("conn {}\n".format(i).encode())
+            for i, c in enumerate(conns):
+                self.assertEqual(c.recv(100), "conn {}\n".format(i).encode())
+        finally:
+            for c in conns:
+                c.close()
+
+    def test_a_half_close_passes_through(self):
+        reply = b"x" * 200000
+        server = self.start_server(_ReplyAfterEof, reply).server_address[1]
+        host = free_port()
+        self.start_forward(server, host)
+        self.assertTrue(wait_listening(host), self.output())
+        with socket.create_connection(("127.0.0.1", host), timeout=5) as s:
+            s.sendall(b"request")
+            s.shutdown(socket.SHUT_WR)
+            chunks = []
+            while True:
+                data = s.recv(65536)
+                if not data:
+                    break
+                chunks.append(data)
+        self.assertEqual(b"".join(chunks), reply + b"request")
+
+    def test_a_stream_arrives_chunk_by_chunk(self):
+        server = self.start_server(_Stream)
+        server.go = threading.Event()
+        host = free_port()
+        self.start_forward(server.server_address[1], host)
+        self.assertTrue(wait_listening(host), self.output())
+        with socket.create_connection(("127.0.0.1", host), timeout=5) as s:
+            self.assertEqual(s.recv(100), b"first\n")
+            server.go.set()
+            self.assertEqual(s.recv(100), b"second\n")
+
+    def test_a_forward_keeps_accepting_after_failed_connections(self):
+        port = free_port()
+        host = free_port()
+        self.start_forward(port, host)
+        self.assertTrue(wait_listening(host), self.output())
+        self.remove_containers()
+        self.assertEqual(self.read_all(host), b"")
+        self.assertTrue(self.wait_output("couldn't reach the sandbox container"), self.output())
+        self.add_container(self.ws)
+        self.assertEqual(self.read_all(host), b"")
+        self.assertTrue(self.wait_output("connection to port {} in the sandbox failed".format(port)), self.output())
+        self.serve(b"back\n", port=port)
+        self.assertEqual(self.read_all(host), b"back\n")
+
+    def test_ctrl_c_ends_open_connections_and_exits(self):
+        server = self.serve()
+        host = free_port()
+        proc = self.start_forward(server, host)
+        self.assertTrue(wait_listening(host), self.output())
+        with socket.create_connection(("127.0.0.1", host), timeout=5) as s:
+            s.sendall(b"ping\n")
+            self.assertEqual(s.recv(100), b"ping\n")
+            relays = children(proc.pid)
+            self.assertTrue(relays)
+            # Only the sandbox command, not its process group as a terminal would.
+            os.kill(proc.pid, signal.SIGINT)
+            self.assertEqual(proc.wait(3), 130)
+            self.assertEqual(s.recv(100), b"")
+        self.assertFalse(listening(host))
+        for pid in relays:
+            self.assertFalse(running(pid), pid)
+
+    def test_ctrl_c_on_a_terminal_reports_no_failed_connections(self):
+        # A terminal sends SIGINT to the whole process group, relays included.
+        server = self.serve()
+        host = free_port()
+        proc = self.start_forward(server, host)
+        self.assertTrue(wait_listening(host), self.output())
+        conns = [socket.create_connection(("127.0.0.1", host), timeout=5) for _ in range(5)]
+        try:
+            for c in conns:
+                c.sendall(b"ping\n")
+                self.assertEqual(c.recv(100), b"ping\n")
+            os.killpg(proc.pid, signal.SIGINT)
+            self.assertEqual(proc.wait(3), 130)
+        finally:
+            for c in conns:
+                c.close()
+        self.assertNotIn("sandbox: ", self.output())
+
     def refuse(self, args, output_contains, env=None):
         r = self.sandbox("forward", *map(str, args), cwd=self.repo, env=env, timeout=5)
         self.assertFails(r, output_contains)
@@ -257,8 +389,10 @@ class ForwardTest(SandboxTestCase):
     def test_a_host_port_in_use_is_refused(self):
         busy = self.serve(b"")
         port = free_port()
-        self.refuse([port, busy], ["127.0.0.1:{} is already in use".format(busy),
-                                   "sandbox forward {} <host-port>".format(port)])
+        r = self.refuse([port, busy], ["127.0.0.1:{} is already in use".format(busy),
+                                       "sandbox forward {} <host-port>".format(port)])
+        self.assertNotIn("Forwarding", r.stdout)
+        self.assertEqual(len(listen_addresses(busy)), 1)
 
     def test_a_sandbox_that_isnt_running_is_refused(self):
         self.remove_containers()
@@ -271,10 +405,6 @@ class ForwardTest(SandboxTestCase):
 
     def test_a_failing_podman_ps_is_refused(self):
         self.refuse([4387], ["podman ps failed"], env={"FAKE_PS_RC": "1"})
-
-    def test_a_host_without_socat_is_refused_with_an_install_hint(self):
-        path = self.path_without("devcontainer", "socat")
-        self.refuse([4387], ["socat isn't installed", "dnf install socat"], env={"PATH": path})
 
     def test_a_host_without_podman_is_refused_naming_the_docker_opt_in(self):
         path = self.path_without("devcontainer", "podman")

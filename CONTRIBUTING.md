@@ -26,7 +26,7 @@ From the repo root, on the host or in the sandbox:
 
     python3 -m unittest discover -s tests
 
-They need `git`, `just` and `socat`, and no container or devcontainers CLI:
+They need `git` and `just`, and no container or devcontainers CLI:
 they run the sandbox command as a subprocess with fake `podman`, `docker` and
 `devcontainer` (`tests/fakes/`) first on `PATH`, and the release task through
 `just` in a temporary clone with a fake `glab` (`SANDBOX_TEST=1` lets both run
