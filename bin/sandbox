@@ -59,6 +59,9 @@ ENGINES = ("podman", "docker")
 DOCKER_WARNING = ("Docker engine: if the agent breaks out of the sandbox, it is root on the host "
                   "(rootful Docker has no user namespace). Prefer rootless Podman.")
 YELLOW, RESET = "\033[33m", "\033[0m"
+# Runs a command in the folder given as $1, relative to where `devcontainer
+# exec` starts (the container's workspace folder): the CLI has no option for it.
+IN_FOLDER = 'cd "$1" && shift && exec "$@"'
 
 
 # The commands, for `sandbox help` and its --full reference. Each is (usage, the
@@ -67,6 +70,8 @@ COMMANDS = (
     ("sandbox", "create or start the sandbox, then open zsh in it", [
         "When it creates a container, it runs the sandbox check before opening the shell. "
         "If the check fails, it says so and waits for Enter; don't start an agent until it passes.",
+        "Run from a subfolder of the repo, the shell starts in the matching folder of the container "
+        "(symlinks resolved); run from the repo root, in the container's workspace folder.",
         "Before starting, if `local/` enables `mount-host-agent-config`, it creates `~/.claude/` "
         "and `~/.gemini/` (empty) on the host if missing, so the bind mounts don't fail on a host "
         "that never ran Claude Code or Antigravity.",
@@ -83,14 +88,16 @@ COMMANDS = (
     ("sandbox exec <cmd...>", "run a command in the running sandbox, without the sandbox check", [
         "Refuses without a command, and unless exactly one container of this repo is running "
         "(start it with `sandbox up`). The contract is \"up verifies, exec runs\", so nothing is "
-        "checked here. Runs with the repo's git identity, like a shell.",
+        "checked here. Runs with the repo's git identity, and in the folder matching the current "
+        "one, like a shell.",
     ], None),
     ("sandbox down", "stop and remove this repo's sandbox container(s)", [
         "Removes stopped containers too, the way `docker compose down` does, and exits 0 when "
         "there is none.",
     ], None),
     ("sandbox rebuild", "remove the container, create it again, then open zsh in it", [
-        "Runs the sandbox check before opening the shell, like `sandbox`. "
+        "Runs the sandbox check before opening the shell, like `sandbox`, and opens it in the folder "
+        "matching the current one. "
         "Needed after any change to the template config.",
     ], "change-the-config.md"),
     ("sandbox verify", "create or start the sandbox, then run the sandbox check", [
@@ -99,13 +106,14 @@ COMMANDS = (
     ], None),
     ("sandbox claude [<args>]", "create or start the sandbox, run the sandbox check, then "
      "claude <args> in it; refuses if the check fails", [
-        "Runs the sandbox check every time, not only when it creates the container.",
+        "Runs the sandbox check every time, not only when it creates the container. Starts claude "
+        "in the folder matching the current one, like `sandbox`.",
         "Claude Code is the optional feature `features/claude`. Refuses with a hint if claude "
         "isn't installed in the sandbox: run `sandbox feature-enable claude`, then `sandbox rebuild`.",
     ], None),
     ("sandbox agy [<args>]", "the same for agy, run with --dangerously-skip-permissions", [
         "Runs `agy --dangerously-skip-permissions <args>`, so Antigravity is unrestricted inside "
-        "the sandbox.",
+        "the sandbox. Starts it in the folder matching the current one, like `sandbox`.",
         "Antigravity is the optional feature `features/agy`. Refuses with a hint if agy isn't "
         "installed in the sandbox: run `sandbox feature-enable agy`, then `sandbox rebuild`.",
     ], None),
@@ -737,12 +745,25 @@ class Sandbox:
         for text in self.warnings:
             warn(text)
 
+    def get_subfolder_path(self):
+        """Returns the current folder's path relative to the workspace, on resolved
+        paths, or None at the workspace root or outside it."""
+        here, root = os.path.realpath(os.getcwd()), os.path.realpath(self.workspace)
+        if here == root or os.path.commonpath([here, root]) != root:
+            return None
+        return os.path.relpath(here, root)
+
     def open_shell(self, command=None):
-        """Run a command (default zsh) in the sandbox. Commits there are made
-        as you: pass only the identity git uses in this repo (repo-local and
-        includeIf settings count), never the rest of your config. Other ways
-        into the container don't get it."""
+        """Run a command (default zsh) in the sandbox, in the container folder
+        matching the current one. Commits there are made as you: pass only the
+        identity git uses in this repo (repo-local and includeIf settings
+        count), never the rest of your config. Other ways into the container
+        don't get it."""
         command = command or ["zsh"]
+        subfolder = self.get_subfolder_path()
+        if subfolder is not None:
+            # "./" keeps cd from searching CDPATH.
+            command = ["sh", "-c", IN_FOLDER, "sh", "./" + subfolder] + command
         self.warn_dangerous_settings()
         name = capture(["git", "-C", self.workspace, "config", "user.name"])[1]
         email = capture(["git", "-C", self.workspace, "config", "user.email"])[1]

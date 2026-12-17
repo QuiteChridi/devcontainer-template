@@ -399,6 +399,68 @@ class ExecTest(CommandTestCase):
         self.assertFails(self.run_sandbox("exec", "echo-ok"), "several containers are running")
 
 
+class SubfolderTest(CommandTestCase):
+    """The commands that open a shell or agent start in the container folder
+    matching the host folder they're run from. The fake devcontainer runs the
+    command in the workspace folder, which stands in for the container's."""
+
+    def setUp(self):
+        super().setUp()
+        # zsh, claude and agy that say where they run.
+        stubs = self.tmp / "stubs"
+        for name in ("zsh", "claude", "agy"):
+            write(stubs / name, '#!/bin/sh\necho "{} in $PWD"\n'.format(name), executable=True)
+        self.env["PATH"] = "{}:{}".format(stubs, self.env["PATH"])
+
+    def run_from(self, folder, *args):
+        """Run the sandbox command from <folder>, a path under the repo
+        (created) or reaching into it, with the fake running exec for real."""
+        folder = self.repo / folder
+        folder.mkdir(parents=True, exist_ok=True)
+        return self.run_sandbox(*args, cwd=folder, env={"FAKE_EXEC_RUN": "1"})
+
+    def assertExecRunsIn(self, folder, subfolder):
+        """`sandbox exec pwd` run from <folder> prints the workspace folder
+        plus <subfolder>."""
+        self.add_container(self.ws)
+        r = self.run_from(folder, "exec", "pwd")
+        self.assertEqual(r.returncode, 0, r.stderr)
+        self.assertEqual(r.stdout, self.ws + subfolder + "\n")
+
+    def test_exec_runs_in_the_matching_subfolder(self):
+        self.assertExecRunsIn("a/b", "/a/b")
+
+    def test_exec_from_the_root_runs_in_the_workspace_folder_as_before(self):
+        self.assertExecRunsIn(".", "")
+        self.assertEqual(self.exec_commands(), [["pwd"]])
+
+    def test_the_shell_and_agents_start_in_the_matching_subfolder(self):
+        for args, name in [((), "zsh"), (("claude",), "claude"), (("agy",), "agy"), (("rebuild",), "zsh")]:
+            with self.subTest(args=args):
+                r = self.run_from("a/b", *args)
+                self.assertEqual(r.returncode, 0, r.stderr)
+                self.assertEqual(r.stdout.splitlines()[-1], "{} in {}/a/b".format(name, self.ws))
+
+    def test_a_subfolder_with_spaces_and_shell_characters_maps_correctly(self):
+        self.assertExecRunsIn("a b/$x'\"`;*", "/a b/$x'\"`;*")
+
+    def test_a_subfolder_named_like_an_option_maps_correctly(self):
+        self.assertExecRunsIn("-P", "/-P")
+
+    def test_a_folder_reached_through_a_symlink_maps_to_the_real_subfolder(self):
+        (self.repo / "a" / "b").mkdir(parents=True)
+        (self.tmp / "link").symlink_to(self.repo / "a")
+        self.assertExecRunsIn(self.tmp / "link" / "b", "/a/b")
+
+    def test_a_nested_repo_without_a_template_config_is_still_refused(self):
+        inner = self.repo / "vendor" / "inner"
+        inner.mkdir(parents=True)
+        git("init", "-q", cwd=inner)
+        r = self.run_from("vendor/inner", "exec", "pwd")
+        self.assertFails(r, ["no .devcontainer/devcontainer.json in {}.".format(inner.resolve())])
+        self.assertEqual(self.devcontainer_calls(), [])
+
+
 class DownTest(CommandTestCase):
     """`sandbox down`: stop and remove this repo's containers."""
 
