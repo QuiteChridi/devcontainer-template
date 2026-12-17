@@ -1,0 +1,38 @@
+#!/usr/bin/env python3
+"""Fake socat in the sandbox, for the tests: only `socat - TCP:<host>:<port>`,
+the relay a forward runs. Copies stdin to the connection and the connection
+to stdout as data arrives, passes each side's end of data on to the other as
+a half-close, and exits once both have ended: 0, or 1 if it can't connect."""
+
+import os
+import select
+import socket
+import sys
+
+
+def main(args):
+    if len(args) != 2 or args[0] != "-" or not args[1].startswith("TCP:"):
+        sys.exit("fake socat: unexpected arguments {}".format(args))
+    host, port = args[1][len("TCP:"):].rsplit(":", 1)
+    try:
+        conn = socket.create_connection((host, int(port)))
+    except OSError as e:
+        sys.exit("fake socat: connect to {}:{}: {}".format(host, port, e.strerror))
+    open_sides = {0: conn.fileno(), conn.fileno(): 1}  # read side -> write side
+    while open_sides:
+        for fd in select.select(list(open_sides), [], [])[0]:
+            data = os.read(fd, 65536)
+            if data:
+                view = memoryview(data)
+                while view:
+                    view = view[os.write(open_sides[fd], view):]
+                continue
+            out = open_sides.pop(fd)
+            try:
+                socket.socket(fileno=os.dup(out)).shutdown(socket.SHUT_WR)
+            except OSError:
+                pass  # stdout isn't a socket, or its peer is gone
+
+
+if __name__ == "__main__":
+    main(sys.argv[1:])

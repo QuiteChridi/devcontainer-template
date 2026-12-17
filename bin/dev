@@ -142,7 +142,7 @@ def ci():
     if os.geteuid() != 0 or not in_container():
         die("Run this only as root in the merge-checks job's image: in CI, or through `just check`.")
     run("apt-get", "update")
-    run("apt-get", "install", "-y", "--no-install-recommends", "git", "just", "socat",
+    run("apt-get", "install", "-y", "--no-install-recommends", "git", "just",
         env={"DEBIAN_FRONTEND": "noninteractive"})
     # As root, chmod 000 doesn't stop reads, so the "unreadable is refused" tests would be skipped.
     run("useradd", "--create-home", "ci")

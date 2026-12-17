@@ -6,15 +6,19 @@
 # The commands are documented in COMMANDS below, the one source of both
 # `sandbox help` and the command reference (`sandbox help --full`).
 
+import errno
 import json
 import os
 import re
 import shutil
+import signal
 import socket
 import subprocess
 import sys
 import tempfile
 import textwrap
+import threading
+import time
 
 # The template repo's releases: tags vX.Y.Z, fetched over HTTPS, so no SSH key
 # is needed.
@@ -45,13 +49,9 @@ AGENT_CONFIG_FOLDERS = [".claude", ".gemini"]
 SPACE = rb"[ \t\n\r\f\v]"
 NAME_RE = re.compile(rb"^" + SPACE + rb'*"name"' + SPACE + rb"*:")
 NAME_VALUE_RE = re.compile(rb'"name"' + SPACE + rb"*:" + SPACE + rb'*"[^"]*"')
-# The argument socat gives this script to handle one connection of a forward.
-FORWARD_CONNECTION = "_forward-connection"
 # The argument the sandbox command being replaced, after replacing itself with this one
 # during `sandbox update`, gives this script to install the template config.
 UPDATE_CONFIG = "_update-config"
-# What socat's EXEC address passes through unchanged on every socat version.
-SOCAT_SAFE = re.compile(r"[A-Za-z0-9/._+-]+")
 # The engines --engine and SANDBOX_ENGINE accept; podman is the default.
 ENGINES = ("podman", "docker")
 # The warning about the one dangerous setting the sandbox command itself
@@ -139,9 +139,9 @@ COMMANDS = (
     ], "update-the-template.md"),
     ("sandbox forward <port> [<host-port>]", "make <port> in the running sandbox reachable on "
      "the host's 127.0.0.1:<host-port> (default <port>) until Ctrl-C", [
-        "Starts and changes nothing in the sandbox. Needs `socat` on the host. Refuses if the "
-        "sandbox isn't running or the host port is in use. Prints the `[WARNING]` lines of the "
-        "dangerous settings in effect, like `sandbox`.",
+        "Starts and changes nothing in the sandbox. Refuses if the sandbox isn't running or the "
+        "host port is in use. Prints the `[WARNING]` lines of the dangerous settings in effect, "
+        "like `sandbox`.",
     ], "forward-a-port.md"),
     ("sandbox feature-list", "list the optional features with their state and description", [
         "One line per optional feature in the installed config's `features/`: `on`, `on (via "
@@ -348,22 +348,6 @@ def refuse_matching(directory, files, pattern, reason):
         err(f"sandbox: the files above {reason}.")
         return False
     return True
-
-
-def forward_connection():
-    """Per connection of a forward, run by socat: a socat in the container
-    connects stdin/stdout to the sandbox port. The container and port come
-    through the environment, since socat's own quoting rules differ between
-    versions; the engine exits 125 when it couldn't reach the container."""
-    port = os.environ["SANDBOX_FORWARD_PORT"]
-    rc = call([os.environ["SANDBOX_FORWARD_ENGINE"], "exec", "-i", os.environ["SANDBOX_FORWARD_ID"], "socat", "-",
-               f"TCP:127.0.0.1:{port}"])
-    if rc == 125:
-        err("sandbox: couldn't reach the sandbox container; if it was rebuilt or stopped, "
-            f"start it and run 'sandbox forward {port}' again.")
-    elif rc != 0:
-        err(f"sandbox: the connection to port {port} in the sandbox failed; "
-            "is anything listening there?")
 
 
 def refuse_unsupported_engine(engine):
@@ -585,6 +569,116 @@ def ensure_host_agent_config_folders(home):
         os.makedirs(os.path.join(home, folder), exist_ok=True)
 
 
+class Forward:
+    """A forward's listener and its connections: each accepted connection is
+    the stdin and stdout of its own relay, a run of <relay_command> (an
+    <engine> exec of socat in the container). See ADR 0001."""
+
+    # Ends a forward: Ctrl-C, and a closed terminal or a kill alike.
+    STOP_SIGNALS = (signal.SIGINT, signal.SIGTERM, signal.SIGHUP)
+    # How long the relays get to end on SIGTERM before they are killed.
+    STOP_SECONDS = 2
+
+    def __init__(self, host_port, relay_command, port):
+        """Listens on 127.0.0.1:<host_port>; raises OSError if it can't."""
+        self.listener = socket.socket()
+        # Lets a forward restart while the last one's connections are in TIME-WAIT;
+        # Linux still refuses a port something listens on.
+        self.listener.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
+        try:
+            self.listener.bind(("127.0.0.1", host_port))
+            self.listener.listen(socket.SOMAXCONN)
+        except OSError:
+            self.listener.close()
+            raise
+        self.relay_command, self.port = relay_command, port
+        self.lock = threading.Lock()
+        self.relays = set()
+        self.stopped_by = None
+        self.accepting = False
+
+    def run(self):
+        """Accept until a stop signal, then end every open connection's
+        relay, not waiting for its connection to finish, and exit 128 plus
+        the signal's number (130 for Ctrl-C)."""
+        def interrupt(signum, frame):
+            self.stopped_by = signum
+            # Only accept() is interrupted: a signal between starting a
+            # relay and tracking it would leave that relay running.
+            if self.accepting:
+                raise KeyboardInterrupt
+        for signum in self.STOP_SIGNALS:
+            signal.signal(signum, interrupt)
+        try:
+            while True:
+                self.accepting = True
+                try:
+                    if self.stopped_by is not None:
+                        break
+                    conn, _ = self.listener.accept()
+                except OSError as e:
+                    if e.errno not in (errno.EMFILE, errno.ENFILE, errno.ENOBUFS, errno.ENOMEM):
+                        raise
+                    # Out of file descriptors or memory: the next accept may work once
+                    # connections end; the client waits in the backlog meanwhile.
+                    err(f"sandbox: can't accept a connection: {e.strerror}")
+                    time.sleep(1)
+                    continue
+                finally:
+                    self.accepting = False
+                with conn:
+                    self.start(conn)
+        except KeyboardInterrupt:
+            pass
+        finally:
+            self.stop()
+        sys.exit(128 + (self.stopped_by or signal.SIGINT))
+
+    def start(self, conn):
+        with self.lock:
+            try:
+                relay = subprocess.Popen(self.relay_command, stdin=conn, stdout=conn)
+            except OSError as e:
+                err(f"sandbox: couldn't run {self.relay_command[0]}: {e.strerror}")
+                return
+            self.relays.add(relay)
+        threading.Thread(target=self.report, args=(relay,), daemon=True).start()
+
+    def report(self, relay):
+        """Wait for one connection's relay; the engine exits 125 when it
+        couldn't reach the container. Neither failure stops the forward."""
+        rc = relay.wait()
+        with self.lock:
+            self.relays.discard(relay)
+        # A terminal's Ctrl-C reaches the relays too, maybe before our handler runs.
+        if self.stopped_by is not None or -rc in self.STOP_SIGNALS or rc - 128 in self.STOP_SIGNALS:
+            return
+        if rc == 125:
+            err("sandbox: couldn't reach the sandbox container; if it was rebuilt or stopped, "
+                f"start it and run 'sandbox forward {self.port}' again.")
+        elif rc != 0:
+            err(f"sandbox: the connection to port {self.port} in the sandbox failed; "
+                "is anything listening there?")
+
+    def stop(self):
+        """Stop listening and end every relay: SIGTERM, then SIGKILL for
+        those still running after STOP_SECONDS."""
+        self.listener.close()
+        with self.lock:
+            if self.stopped_by is None:
+                self.stopped_by = signal.SIGINT
+            relays = list(self.relays)
+        for relay in relays:
+            relay.terminate()
+        deadline = time.monotonic() + self.STOP_SECONDS
+        for relay in relays:
+            try:
+                relay.wait(max(0, deadline - time.monotonic()))
+            except subprocess.TimeoutExpired:
+                relay.kill()
+                relay.wait()
+
+
 class Sandbox:
     """The commands that work on the sandbox of the git repo at <workspace>.
     <requested_engine> is the container engine asked for, "" for the default."""
@@ -654,31 +748,20 @@ class Sandbox:
             if not (re.fullmatch(r"[0-9]{1,5}", p) and 1 <= int(p) <= 65535):
                 die(f"'{p}' isn't a port; use a number from 1 to 65535.")
         port, host_port = str(int(port)), str(int(host_port))
-        if shutil.which("socat") is None:
-            die("socat isn't installed on the host. Install it with your package manager, "
-                "e.g. sudo dnf install socat")
         container, problem = self.find_running_container()
         if container is None:
             die(f"{problem}.")
         try:
-            socket.create_connection(("127.0.0.1", int(host_port)), timeout=5).close()
-        except OSError:
-            pass
-        else:
-            die(f"127.0.0.1:{host_port} is already in use; pick another host port: "
+            forward = Forward(int(host_port),
+                              [self.engine, "exec", "-i", container, "socat", "-", f"TCP:127.0.0.1:{port}"],
+                              port)
+        except OSError as e:
+            problem = "is already in use" if e.errno == errno.EADDRINUSE else f"can't be used: {e.strerror}"
+            die(f"127.0.0.1:{host_port} {problem}; pick another host port: "
                 f"sandbox forward {port} <host-port>")
-        handler = [sys.executable, os.path.realpath(__file__)]
-        for part in handler:
-            if not SOCAT_SAFE.fullmatch(part):
-                die(f"can't forward: socat can't run {part}; its path may contain only letters, "
-                    "digits and /._+-")
         self.warn_dangerous_settings()
         out(f"Forwarding 127.0.0.1:{host_port} -> sandbox:{port}, Ctrl-C to stop")
-        env = dict(os.environ, SANDBOX_FORWARD_ID=container, SANDBOX_FORWARD_PORT=port,
-                   SANDBOX_FORWARD_ENGINE=self.engine)
-        flush()
-        os.execvpe("socat", ["socat", f"TCP-LISTEN:{host_port},bind=127.0.0.1,reuseaddr,fork",
-                             "EXEC:" + " ".join(handler + [FORWARD_CONNECTION])], env)
+        forward.run()
 
     def require_config(self):
         if not os.path.isfile(os.path.join(self.config, "devcontainer.json")):
@@ -1451,10 +1534,6 @@ def parse_engine(args):
 
 
 def main(args):
-    if args[:1] == [FORWARD_CONNECTION]:
-        forward_connection()
-        return
-
     engine, args = parse_engine(args)
     command = args[0] if args else ""
     if command == "--version":

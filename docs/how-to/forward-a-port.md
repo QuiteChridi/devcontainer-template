@@ -2,9 +2,8 @@
 
 The sandbox publishes no ports. To open a server running in the sandbox (a dev server, a docs preview) from the host, start a forward on the host.
 
-1. Install `socat` on the host (for example `sudo dnf install socat`).
-2. Start the server in the sandbox, listening on `127.0.0.1` or `0.0.0.0`.
-3. On the host, in the repo:
+1. Start the server in the sandbox, listening on `127.0.0.1` or `0.0.0.0`.
+2. On the host, in the repo:
 
        sandbox forward 8000
 
