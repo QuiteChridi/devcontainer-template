@@ -1,11 +1,18 @@
 #!/usr/bin/env bash
-# Fake devcontainers CLI for the tests. `up` creates the container for the fake
-# podman (in $FAKE_STATE) unless it exists, recreates it with
-# --remove-existing-container, and leaves it $FAKE_UP_STATUS (default
-# running), and reports on stderr any input it reads. `exec` of the in-sandbox check
-# prints $FAKE_CHECK_OUTPUT and exits $FAKE_CHECK_RC; `exec sh -c "command -v
-# <cmd>"` fails for the commands in $FAKE_MISSING (space-separated) and prints
-# a path for any other; any other `exec` only says what it ran. Every call is logged to $FAKE_LOG.
+# Fake devcontainers CLI for the tests. Logs every call to $FAKE_LOG; `up`
+# keeps containers in $FAKE_STATE/containers, shared with the fake podman.
+#
+# What a test can set:
+#   FAKE_UP_RC        exit code of `up` (default 0)
+#   FAKE_UP_STATUS    state `up` leaves the container in (default running)
+#   FAKE_NEW_ID       id of a container `up` creates (default c0ffee)
+#   FAKE_CHECK_OUTPUT, FAKE_CHECK_RC
+#                     output and exit code of the in-sandbox check
+#   FAKE_MISSING      commands `command -v` doesn't find (space-separated)
+#   FAKE_EXEC_RUN=1   run other `exec` commands for real, in the workspace
+#                     folder (stands in for the container's), instead of
+#                     printing "ran <cmd>"
+
 set -u
 printf -v line '\x1f%s' "$@"
 printf 'devcontainer%s\n' "$line" >> "$FAKE_LOG"
@@ -47,6 +54,9 @@ case "$cmd" in
             esac
             echo "/usr/local/bin/${3#command -v }"
             exit 0
+        fi
+        if [ "${FAKE_EXEC_RUN:-}" = 1 ]; then
+            cd "$folder" && exec "$@"
         fi
         echo "fake devcontainer: ran $*"
         ;;
