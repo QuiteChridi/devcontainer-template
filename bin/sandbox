@@ -1235,13 +1235,16 @@ class Update:
             die(f"no release {version} in {TEMPLATE_URL}.")
         repo = os.path.join(self.tmp, "repo")
         out(f"Fetching release {version} of {TEMPLATE_URL} ...")
-        checked(["git", "clone", "--quiet", "--depth", "1", "--branch", version, TEMPLATE_URL, repo])
-        rc, commit = capture(["git", "-C", repo, "rev-parse", "HEAD"])
+        
+        checked(["git", "init", "--quiet", "--bare", repo])
+        checked(["git", "-C", repo, "fetch", "--quiet", "--no-tags", "--depth", "1",
+                 TEMPLATE_URL, f"refs/tags/{version}"])
+        rc, commit = capture(["git", "-C", repo, "rev-parse", "FETCH_HEAD^{commit}"])
         if rc != 0:
             sys.exit(rc)
         os.makedirs(self.source)
         flush()
-        archive = subprocess.Popen(["git", "-C", repo, "archive", "HEAD", TEMPLATE_DIR, COMMAND_PATH],
+        archive = subprocess.Popen(["git", "-C", repo, "archive", commit, TEMPLATE_DIR, COMMAND_PATH],
                                    stdout=subprocess.PIPE)
         tar_rc = subprocess.run(["tar", "-x", "-C", self.source], stdin=archive.stdout).returncode
         archive.stdout.close()
