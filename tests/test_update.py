@@ -122,6 +122,7 @@ class UpdateTestCase(SandboxTestCase):
 
     def assertUpdated(self, r):
         self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+        self.assertEqual(r.stderr, "")
         self.assertTrue(r.stdout.endswith(UPDATED + "\n"), r.stdout)
 
     def assertUnchanged(self):
